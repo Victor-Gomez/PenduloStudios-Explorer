@@ -50,8 +50,8 @@ shipped Spanish Steam build.
 | Slot | Offset | Size | Purpose | Encoding |
 |---|---|---|---|---|
 | 10–111 | `0x0000FB4`… | ~53.9 MB total | Player character: 6 groups × 17 slots (walk/head tables, palettes, run data; see §2) | Character sprite codec |
-| 112–115 | `0x35EB4EC`… | 976,320 each | Mouse cursor atlas, 904×540 | Raw RGB565 over key `0x6841` |
-| 116, 117 | `0x39A4BEC`, `0x3A789EC` | 867,840 each | Inventory item icons, 904×480 | Raw RGB565, same key |
+| 112–115 | `0x35EB4EC`… | 976,320 each | Mouse cursor atlases of chapters 1–4, 904×540 | Raw RGB565 over key `0x6841` |
+| 116, 117 | `0x39A4BEC`, `0x3A789EC` | 867,840 each | Mouse cursor atlases of chapters 5 and 6, 904×480 | Raw RGB565, same key |
 | 125 | `0x3D7CF4C` | 50,719 | Regular font glyph bitmap, 181 glyphs | Outline/fill shade, see below |
 | 126 | `0x3D8956B` | 905 | Glyph table for slot 125 | 181 × 5-byte records |
 | 127–130 | `0x3D898F4`… | 103,600 each | UI sprite strips, 700×74 | Raw RGB565 |
@@ -215,7 +215,7 @@ with *Runaway 1*'s 5-byte record, which no *Runaway 2* or *Runaway 3* table sati
 
 #### Cursor atlas (*Runaway 1* and *Runaway 2*) (**verified**)
 
-Slot 112 is a 904×540 RGB565 raster holding every mouse cursor, over the key colour `0x6841`
+Slot 112 is a 904×540 RGB565 raster holding every mouse cursor of chapter 1, over the key colour `0x6841`
 (RGB 104, 8, 8), and it carries no index — the sprites have to be found by scanning.
 
 Rows that are entirely key colour separate horizontal bands; only the first band (y 8–53) holds
@@ -229,9 +229,8 @@ speech balloon, four diagonal exit arrows, then a run of morph frames.
 Hotspots are not in the atlas; they live in the executable.
 
 *Runaway 2* stores the same thing the same way, at the same indices: slots 112–117 are six atlases of
-exactly this size and key colour (*Runaway 1* has four, 112–115), and they scan into cursors on the same
-rule. It also repeats the 1024×600 screens and the 700×74 UI strips, though not *Runaway 1*'s 904×480
-icon sheets, and the art at any given slot is its own — only the shape is shared.
+exactly this size and key colour (*Runaway 1* has six too, but 116 and 117 are 904×480), and they scan into cursors on the same
+rule. It also repeats the 1024×600 screens and the 700×74 UI strips, and the art at any given slot is its own — only the shape is shared.
 
 #### Interface rasters (**verified**)
 

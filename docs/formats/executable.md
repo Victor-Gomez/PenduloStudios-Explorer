@@ -173,7 +173,21 @@ from the start of `0x43dff0`:
 - **The video.** At `0x43a4b0` the exe loads `RESOURCE.002`'s table into the music bank
   (`0x6d9060`), then `playSound(0, 0, 0, 4, 100, 0)`: entry 4, 16 kHz stereo, 29.98 s, once. Cues
   4..8 (texts 514-518) are said as the frame (`0x8bc170`) passes 72, 214, 356, 498 and 641.
-- **Skip.** Escape sets `0x9d2735`, which the loops test to end the intro.
+- **Escape.** Escape sets `0x9d2735`; every loop hands it to `0x439b40`, which clears it, ends the
+  line being said (`0x412b20(1)`; `0x480df0` is an empty stub), and opens the options menu
+  `0x42daf0`. It returns 1 (the intro ends, skipping its fade out) only if the scene word became 255
+  or `0x856708` is set (a load or quit); otherwise it restores the screen (`0x4324b0`, `0x4054d0`),
+  redraws the subtitle (`0x4399a0`, with subtitles on) and the intro goes on.
+- **Line bounds.** `0x413700` maps a line's text to visemes. Its tail (`0x41397e` for the NPC,
+  `0x413940` for Brian's `0x8fc8e0`) sets `0xa81b74` to the line's length in characters when the
+  speaker has no clip (`0x5e01d0[speaker]`, set by the cue start `0x414363` when the voice is
+  `0xffff`) or `0xa33f03 == 2`, else 65535; `0x4136f2` resets it and the save loader restores it
+  (`0x43808f`). The talk step `0x43d110` counts `0xa0bb16` once a tick and ends the line when it
+  reaches `0xa81b74`, but with `0xa33f03 < 2` it ends the line first as soon as the voice channel's
+  flag `0x679f74` is clear. `0xa33f03` is the subtitles switch, only ever 0 or 1 (`0x40e17a`,
+  `0x42a85b`, `0x42b037`, `0x42b081`), so a line without a clip ends at the next tick. Only three
+  cues lack a clip (stage 501 rows 0 and 1, static row 30), and no room says them. A cue's next line
+  is started by the talk step itself (`0x43d2c3`), in phase with its 50 ms tick.
 
 **Frame counts are hardcoded.** Six calls to the sprite converter each take a byte from a table at
 `0x5a46cc`:
@@ -485,6 +499,11 @@ Two things that no amount of staring at the archives could settle, because neith
 The view origin is a pair of u16 globals: `0x68f094` (x) and `0x807b94` (y), clamped against
 `0x8093f2`, which is written as `sceneWidth - 0x400`. A second pair, `0xa838de`/`0xa83458`,
 holds the **last drawn** view; ordinary code only ever compares against it, as a redraw test.
+Room loops pan the view by storing to these words directly (I01 `0x446140` steps x to 0x400 and
+waits for it, D05 `0x45f7f0`, E10, G02), and D06's stairs (`0x4686b4`) subtract `x0 / 18` each frame,
+a step computed before the loop (`0x46867e`, the `0x38e38e39` divide). `lift.py` keeps that local in
+scratch byte `0x5d1fa2`: the loop's first pass (counter `0x5d1fa1` = 0) stores `x / 18`, and every
+pass subtracts it (`entry_4063`, `action_318`).
 
 **110 call sites over four callees draw a layer at `base - viewX / n`** (n = 1, 2, 3, 4, 5, 6 and one
 x4 form; not the {3, 5, 18} of an earlier version of this page, whose "/18" sites `0x468677` and
@@ -496,6 +515,9 @@ The offset is added to each run's own x in **scene** coordinates, into the scene
 `0x92af28`; the blit `0x4324b0` then copies the window `[V, V+0x3ff]`. So screen x = scene x - V, and a
 layer at `base - V/n` moves on screen at `100 * (1 + 1/n)` percent of V. Layer surfaces are `0x68f0b0 + 4k`
 = archive entry 4+k in scenes with the chapter-title preamble, and `0x68f0a0 + 4k` = entry k in B01 and I01.
+The handle table `0x68f0a0` has 50 entries, as many as the size table `0x94f420` before the archive
+base `0x94f4e8`. The words after it are room variables (`d[0x68f168]`.., H41's frame `w[0x68f17c]`,
+H10's pose `b[0x68f17e]`).
 
 | Scene | maxV | Entry | base | end (V = maxV) | n | Screen % | Sites (first) |
 |---|---|---|---|---|---|---|---|
@@ -508,7 +530,7 @@ layer at `base - V/n` moves on screen at `100 * (1 + 1/n)` percent of V. Layer s
 | I01 | 1024 | 2 | 1532 | 1532-V/4 | 4 | 125 | `0x445dd6` |
 | G03 | 496 | 4 / 5 / 6 | -42 / -42 / 248 | -42-V/6 / -42-V/4 / 248-V/2 | 6 / 4 / 2 | 117 / 125 / 150 | `0x524304` |
 
-I01 and G03 are 900 high and scroll y with the same n (G03: y = 50 / 75 / 150 minus Vy/n; I01: y = 300 - Vy).
+I01 and G03 are 900 high and their layers scroll in y too. G03's use the same n (y = 50 / 75 / 150 minus Vy/n). I01's e02 uses n = 1 in y (y = 300 - Vy), so the house drops out of frame at twice the view's pace as the view rises; `pendulo` carries it as `yBase`/`yDivisor`.
 B01's loader (`0x44d0e0`) never stores a scroll max. Every base is a literal in the scene's own code.
 
 Every draw site, per scene (the erase sites are the matching `0x556220` / `0x44cd90` calls):
@@ -631,6 +653,18 @@ the chapter loader `0x444c60`-`0x444d17`), not per scene: M on channels 0-2 (mus
 with 2000-3999 both chapter 1 (`0x406783`-`0x4067ae`). Which chapter each scene archive belongs to was not
 extracted. Effect ids index the 1000-slot table at `0xa670a0`, music ids the 100-slot table at `0x6d9060`.
 
+**The channel record** (`0x679e60`, 62 bytes per channel, `0x409080` writes it from `0x4092b6`): +0
+the sound id, +4 its size, +0x14 its offset, +0x1c the state (0 stopped, 1/2 playing, 3 fading),
++0x3d the volume. The ambient steps of chapters 4 and 6 (`0x516bb0`, `0x57fd70`) read channel 2's
+sound (`0x679edc`) and volume (`0x679f19`): each scene's branch starts its wind (38 or 40 in chapter
+4, 36, 38 or 39 in chapter 6, looped, at its own volume) unless that is what channel 2 already plays,
+by pushing its volume (and sound) and jumping into one shared `playSound` (`0x516ffc`/`0x516ffe`,
+`0x58015a`/`0x58015c`). A dump shows that call as `playSound(1, 0, 2, ?, ?, ?)`.
+
+**Picked sounds.** H10 `0x538130`, H42 `0x57d760` and chapter 4's `0x516a50` draw `rand() % 5 + base`
+(74, 74, 82) until it differs from the last one, store it in a byte (`0x5ca700`, `0x5c6fc2`,
+`0x5cbc22`) and return it in `al`; the caller passes it to `playSound` (a dump's `ret`).
+
 ### Lighting table (zone-table page 3)
 
 Page 3 is read at `0x4314f5` (`0xac3f80 + id`) and indexes a table of 3-byte **percent multipliers** at
@@ -701,6 +735,31 @@ The global scene word `0x6f4258` holds `chapter-ish * 1000 + room * 10 + variant
   (8100, H10) at `0x40670e`, and the ladder has `cmp ax, bp` (`0x406e52`) and `cmp ax, di`
   (`0x406f47`). `parse_dispatcher` tracks those moves; before it did, G01 and H10 were missing from
   the dumps and the scene table, and chapters 5 and 6 stopped after their intros.
+- **A scene function's variants** sit in a jump table on `scene - base` (H24 `0x558cd8`). Most
+  cases are one `call` to the variant's entry, but some are inline code. H24 8243 (`0x558ca6`)
+  stamps an overlay, calls its cutscene `0x5580d0` and returns from the scene function without
+  running the room loop. H10's 8100..8102 (`0x539fe7`, `0x53a0ae`, `0x53a0d7`) each set Brian up
+  (`0x539330`, `0x539460`, `0x539d10`) and run Mamá Dorita's dialogue tree `0x53a6b0` (template
+  `0x5b5118`; it is not a room loop). After it, code the three share (`0x53a091`, `0x53a13c`)
+  picks the next scene: 0xff or a load returns; `b[0xa838a2]` = 2 (effect 2, "Me gustaría ver a
+  Gina") walks Brian out and goes to 8420 while `b[0xa838a4]` < 3, else 8091 or 8422 by
+  `b[0xac43e2]` and `b[0x8fc983]`; anything else (Escape) walks him out to 8091 (`0x539530`).
+  Each way then sets `b[0xa838a0]` = 1, which picks the short greeting next time (`0x53a067`).
+  8103's case calls its cutscene `0x539dd0`. `interactions.py` takes every inline case as the
+  variant's entry, with the registers the prologue zeroes (`ebx`, `0x539f98`) known as 0. It also
+  fills the variants the emulator's trace misses (a variant that returns before the entry's end
+  call) from the table: H09 8092..8094, H22 8229, H37 8373..8375, H40 8402, F26 6262 and H26 8262
+  had run their room's first entry.
+- **Code after a talk handler waits for the conversation.** The exe's handler runs its whole
+  menu loop before it returns, so its caller's tests read what the conversation set. H10's
+  8100..8102 test `b[0xa838a2]` (above), H38 action 306 tests `b[0xac43e4]` after `0x575110`,
+  D10 action 308 tests `b[0x9d27e8]` after `0x477c10`, and H10's `0x5399c0` goes on after
+  `0x53a280`. Codegen splits such a caller after the call: the rest is a method of its own,
+  queued with `scriptCall()` and run once the conversation is over.
+- **A scene change is a store.** `w[0x6f4258] = n` and `call_404e90(1)` set the next scene, and
+  the code runs on to its return before the dispatcher switches. Stores after it hold: H10
+  `0x53a227` sets `b[0xa838a0]` after picking the scene. The engine applies the stores still
+  queued when it changes scenes.
 - **After a chapter's intro returns, the dispatcher stores the first room itself**, around the
   chapter start call `0x444b00`: 2000 → 2020, 4000 → 4010, 5000 → 5030, 6000 → 6350, 7000 → 7010,
   8000 → 8100. Codegen's `INTRO_NEXT` holds these and ends each intro room with that scene.
@@ -822,6 +881,10 @@ The room's init writes these into BSS with immediate stores, when the loader run
 
 - **301..399 are the room's own.** The room installs them (B02 `0x4506a0`) and default-fills the
   range with the no-op `0x480df0`.
+  The fill isn't always that no-op, and a room's own handler can equal it. So a dump can't drop
+  every slot that holds the most common value: in E03, where every handler is used once, that
+  value is just action 301 (`0x484110`), the look at the door that reveals the crack.
+  `interactions.py` keeps any slot a table or the code uses.
 - **Ids below 301 are the chapter's global handlers**, installed at chapter start. These are the
   refusals ("Eso no tiene sentido", `say(0, 2, 0)`) and the inventory-screen actions. The
   installers:
@@ -834,6 +897,13 @@ The room's init writes these into BSS with immediate stores, when the loader run
   | 4 | `0x41d2b0` |
   | 5 | `0x41df00` |
   | 6 | `0x41eda0` |
+
+  Some refusals pick their line at random, keeping the draw in a local: chapter 1's action 19
+  (`0x417b40`) says `(0, 17, rand() % 2)` (`0x417b52: mov [esp], al`), action 24 (`0x417c20`) says
+  line 0 of cue 20 and then `rand() % 3 + 1`, and action 25 (`0x417ca0`) draws `r = rand() % 3`,
+  adds 2 unless it is 0 and says `(0, 11, r)`: line 0, 3 or 4. Each chapter has its own copy of action 25.
+  `interactions.py` tracks a draw stored to a stack slot, and `lift.py` lifts these as
+  `rnd(n)` / `roll`.
 
 - **Handlers are called** through `call [reg*4 + 0x9d1d40]`: at `0x43426b` and `0x43430e` for the
   room, and at `0x411dc8` and `0x411e7e` for the inventory.
@@ -1075,6 +1145,15 @@ whenever a new period has started since its last store.
 | `0x68f16c` | 200 | |
 | `0x9dade0`, `0x890680` | the bytes `0x5c12e1`, `0x5c12e2` | `0x890680`: E10's peek |
 
+**The callback's counters.** The same callback steps two clocks the handlers wait on
+(`0x40ccaa`..`0x40ccf2`). Every 25 ticks it adds 1 to the 250 ms word `0xa33f04` (and arms
+`0xa838d8`, `0x8fc940`); every 100 ticks it adds 1 to the 1 s words `0xac8c40` and `0x900f04`.
+Their sub-counters (`0x6f4269`, `0x679e3b`) are never reset, so a wait "zero `0x900f04`, then
+until it reads n" lasts n - 1 to n seconds (H09 `0x532d15`: 1 to 2 s), and G03's
+`sub_5245f0(n)` (until `0xac8c40` passes its value + n) lasts n to n + 1. Nothing zeroes
+`0xac8c40`: rooms set deadlines against it (D10 `0x476659`: the thermal camera's 30 s, which the
+frame step `0x473af0` ends with `0x474440(2)`).
+
 The generated rooms read the flags in loops as `pace(flag)` and store 1 as `takePace(flag)`;
 both go to the same emulation. F37's lift waits on `0x5fdb38`, E10's loops on `0x92af22` and
 `0x890680`.
@@ -1083,6 +1162,17 @@ both go to the same emulation. F37's lift waits on `0x5fdb38`, E10's loops on `0
 
 The cursor atlas (`RESOURCE.000` slot 112, and slots 113-117 for chapters 2-6, loaded by
 `0x405730`, `0x4058e0`, ... `0x405fa0`) is a grid:
+
+- **Each chapter has its own atlas.** Each chapter start calls its own loader (`0x40f0ef`
+  chapter 1, `0x40f2df` 2, `0x40f5ef` 3, ... `0x40fb5f` 6). A loaded save picks one by the
+  scene's thousand (`w[0x6f4258] / 1000`, the switch at `0x40fce4`): 0-3 slot 112, 4 113,
+  5 114, 6 115, 7 116, 8-9 117.
+  - The six loaders are the same code. Each reads its entry's own size from `0x92cc60 + 4i`
+    into a 904-wide raster. Slots 112-115 are 540 rows, and 116 and 117 only 480.
+  - The held-item cells differ by chapter. Cell 45 is the ticket in 112, 113 and 115-117,
+    but chapter 3's cleaning can (item 3) in 114.
+  - Until 2026-11-06 the engine kept slot 112 for the whole game, so chapter 3's can showed
+    as the ticket.
 
 - **Cells are 60x60, 15 to a row.** Cell `i` is at `((i % 15) * 60, (i / 15) * 60)` (`0x4394b0`).
 - **It is drawn centred on the pointer**, at `(mouseX - 30, mouseY - 30)` (`0x439504`), so the
@@ -1223,7 +1313,13 @@ Notes on the table:
   | `0x430cd0(cb)` | compose |
   | `0x431c00` | present |
 
-- `0x408e80` builds a 3-D sound position vector.
+- `0x408e80` builds a 3-D sound position vector `(x, y, z)` of floats. `playSound` (`0x409080`) sets
+  it as the DS3DBUFFER position (and the next vector as the velocity) of channels 3-6 only
+  (`0x4095bd`); without one it uses `0x68f080` = (512, 0, 600) and `0x8093e0` = (0, 0, 0). The
+  footstep call `0x40a210` takes one too (Brian's: his x at z = 200, `0x431b9b`). The listener
+  (`0xa29180`, distance factor 200.0, rolloff 0.0005 at `0x4081ce`) is moved to (viewX `0x68f094` +
+  512, 0, 0) by `0x408e50`, so the volume stays and the pan follows the source's angle, live as the
+  view scrolls. The engine pans by `127 * dx / sqrt(dx^2 + z^2)`.
 
 ### Inventory icons
 
@@ -1415,6 +1511,15 @@ first visit until the arrival walk starts. e07 is converted but never drawn by G
   to its locals are saved as `stackBytes`. `codegen.py` lifts such a call to `scriptScreenSprite()`.
   If the helper draws no actor after the sprite, the sprite hides him: the exe erases the sprite's
   box, which removes him there.
+- **Sequence tables filled by a copy.** A hook may read its frame from a byte table that the
+  room fills by copying a .rdata block over it (`rep movsd`, `edi` = table, `esi` = source), for
+  example H24 `0x557a1d` (e00) and E10 `0x4a2185`. Not every `rep movsd` is a strcpy: only the
+  `repne scasb` form is. `lift.py` lifts a copy from .rdata (`0x5a4000..0x5c1000`) as
+  `scriptCopySequence(table, source, bytes)`, and `redraw.py` adds each copied source as a sequence
+  of `ecx * 4` bytes, so the engine reads the copied block in place of the table.
+- **Redraw flags that are not constants.** F22's `d[0x5cdb84]` is set by its hotspot code and
+  cleared by its loops (`0x4db470`). The loops leave, and the line latched by `0x5cdca2` at count 33
+  plays, only while it is 0. Folding it to a constant made F22's loops never leave.
 - **Sprite frames stamped into the background.** `0x433610(surface, handle, count, frame)` copies
   a frame's runs into the clean background `0x900f08` (the row stride is the scene width
   `w[0x7fc576]`). The frame then stays until the room reloads, and the actor is erased against it.
@@ -1435,6 +1540,67 @@ first visit until the arrival walk starts. e07 is converted but never drawn by G
   the dumps only kept the size words when the room's code read them.
 - **`0x433080` one-shot overlays.**
 - **What `0x8fc880` means.**
+
+### Rooms that draw themselves: E04 `0x488560`
+
+Some cutscene rooms install no hook. Their scene function and wait loops call a draw sub of
+the room's own once a frame. E04 (Gina and the two thugs, seen through the door crack) is the
+clearest. `0x488560` erases each sprite whose dirty flag is set (`0x4332f0`; flags `0x5d0e48`,
+`0x5d0e50`, `0x5d0e58`). It then draws all three in a fixed order (`0x4333c0`), and presents
+what changed (`0x4334b0`, or a full blit `0x4324b0` when the view moved):
+
+| Order | Handle (sprite) | Frames | Frame |
+|---|---|---|---|
+| 1 | `0x68f0a8` (2) | 53 | `b[0x5a9194 + b[0x5d0e4c]]` |
+| 2 | `0x68f0ac` (3) | 33 | `b[0x5a9174 + b[0x5d0e5c]]` |
+| 3 | `0x68f0a4` (1) | 80 | `b[0x5a9120 + b[0x5d0e5e]]` |
+
+The frame tables live in .rdata and nothing writes them. `0x5a9120` is 0..67, 0, 0, 67..78,
+0, 0. `0x5a9174` is 0..31. `0x5a9194` is 0..51, then zeros. The talk and idle steps
+(`0x488b80`, `0x4888d0`, ...) store only the indices. `codegen.own_redraw()` lifts such a sub
+into the room's `runRoomRedraw()`, with these conditions:
+- the room has no redraw program and no actor;
+- it is the room's only draw sub whose `0x4333c0` calls are one straight run.
+
+The lift embeds each table up to the next table the sub reads, or 256 bytes, with zeros past
+its end. It applies to E04, F03 (`0x4ba310`) and I01 (`0x445d00`). I03 has two such subs and
+is left out.
+
+**Over a hook.** A room that has a hook can still draw with a sub like this during a cutscene.
+H40's wait loop `0x5779a0` calls `0x576e60`, which draws sprites 9, 4, 10, 12 and 11 to the
+screen. The hook `0x5768f0` draws only 4, 9 and 10 and the actor. So Gustav (12, frame
+`b[0x5c7404]`) and Feodor (11, frame `b[0x5c7764]`) are shown only by the sub, and stay on the
+screen until it is redrawn. These subs likewise draw sprites their hooks do not:
+
+| Room | Sub | Sprites the hook skips | What they show |
+|---|---|---|---|
+| F22 | `0x4da080` | 7 (frame `w[0x5cd968]`), 9 (frame `w[0x5cdb80]`) | the hotel window opens and the woman climbs out (6220) |
+| F22 | `0x4da2b0` | 7 | the window |
+| G02 | `0x51d610`, `0x51d8a0`, `0x51d7a0` | 4, 5; 11, 10; 6 | the rope slide (7020) |
+| H10 | `0x538020` | 8 (frame `b[0x5ca820]`) | the close-up of Brian's eyes (8103) |
+| H22 | `0x54d420` | 10 (frame `w[0x5c9500]`) | the car drives off (8222) |
+
+A sub can mix such sprites with ones the hook draws too: F22 `0x4da080` also draws sprite 8,
+which the hook draws. Only the skipped ones are drawn again, so the hook's sprites keep their
+depth. A sprite whose slot comes from the sub's arguments (`d[0x68f0a0 + arg*4]`) is not one of
+these. The engine draws the skipped sprites over the scene from the sub's first call until one
+of these happens:
+- the script ends;
+- a fade out;
+- a video.
+
+The lift: `scriptOwnRedraw()`, and the room's `drawOwnRedraw()`. The rooms in the table were
+checked on screen.
+
+**A remainder known to be zero.** E04's idle step `0x4888d0` rolls `rand() % 10`. It then tests
+the remainder (`test edx, edx; jne`) and on the fall-through stores `dl` into `0x5d0e5d`, which
+the entry loop waits to see at 1. On that path `dl` is 0. Before the test, the decompiler named
+`edx` by its expression, so the store came out as a second roll: values 2-9 that nothing reset,
+and the entry waited forever now and then. `interactions.py`'s `edge_state()` now sets a
+register holding a `rand()` expression to 0 on the edge where the test found it zero. That is
+the fall-through of a `jne`, or the target of a `je`. Only `rand()` registers get this:
+applied to all registers, it turned named values such as `stack[0x4]` into bare registers where
+paths merge. The same fix makes D10's `0x9d2c16`/`0x5fdb36` 0, and F27's line `say(1, 0, 2)`.
 
 ### What the extractor cannot do yet
 
@@ -1504,9 +1670,26 @@ What the cutscene rooms took (2026-10-10):
   not `sv(x)`. `sv()` sees stores still queued in the script: I01's pan read the credits'
   `view x = 0` (`0x4365d0`) and stayed at 4.
 - **The intro block (`0x43da20`..`0x43f60b`).** Its talk subs (`0x43d6c0`, `0x43d6f0`, `0x43d770`,
-  `0x43d7f0`, `0x43d870`, `0x43d8f0`) loop while speech plays and lift to nothing. `0x43d560(n)`, the
-  story animation, is not lifted: the decompiler loses `eax` across its switch. The opening that
-  uses them (`0x43dff0`) is hand-written in the engine (`SceneA00`), from the trace above.
+  `0x43d7f0`, `0x43d870`, `0x43d8f0`) loop while speech plays and lift to nothing. The decompiler
+  loses `eax` across `0x43d560`'s switch, so its frame player is the engine's instead:
+  `scriptStoryPick(n)` (`0x43d450`), `scriptStoryPlay(n)` (`0x43d560`) and `scriptStoryTurn()`
+  (`0x43d370`), all from the tables in `story.h`. The opening (`0x43dff0`) is hand-written
+  (`SceneA00`), from the trace above. The chapter intros (B00, D00, E00, F00, G00, H00) and I02 are
+  generated, with `config.storyTeller` set.
+- **What `0x43cd80` draws.** One entry a call, A00 entry `b[0x5d2ef8]` at frame `b[0x5d2ef1]`, over
+  what the screen held, so a talk entry (1-5) goes over the body as last drawn. The rooms store
+  these bytes themselves, e.g. I02's first line puts entry 5 (hand on chin) over segment 8's first
+  body frame. Frame counts, `0x5a46cc`: 178, 35, 7, 35, 35, 35.
+- **Talk tables.** `0x43d110` picks the mouth from the line's viseme in the table `b[0x5d2ef0]`
+  names: 0 `0x5a46fc` (0-5), 1 `0x5a4710` (10-15), 2 `0x5a4724` (24-29). Entry 2 always uses the
+  first. 3 to 6 keep the frame.
+- **Turns.** `0x43d2f0` starts a turn of the talk entry for `b[0x5d2ef0]` 3 to 6. It sets the position
+  to 0, 10, 20 or 30, with the frame from `0x5a46d4` (`7 8 9 10 ...`, `17 18 19 0 ...`, `21 22 23 24
+  ...`, `31 32 33 34 ...`). `0x43d370` steps it every 60 ms, reading `0x5a46d4[new position]`
+  (`0x43d3d2`). It ends at 3, 13, 23 or 34 and names table 1, 0, 2 or 0 (E00 5000). `0x43d560` tests
+  the end before it steps, so the talk entry comes a tick after the last position.
+- **Until 2026-11-06** the generated intros looped all 178 body frames (`selectAnimation(0)`):
+  Brian ran through every gesture, the slumped one too, whatever the line said.
 
 What lifting the dialogue trees took (2026-10-10):
 
@@ -1808,9 +1991,32 @@ The inventory portrait uses the same 12-frame convention, `portrait*12 + headFra
   (12 frames) or a 12-byte table, and stores it in the variable the room's redraw passes as a sprite
   frame. It stores the viseme-0 frame at line end. For example, D07 writes `0x5d1b68 = v+24/54/105`,
   which e4 draws.
+- Brian's talk steps have the same shape on his own machine: `speaking` (`0x6d4230`), counter
+  `w[0x900f14]` against length `w[0x8fc8e0]`, channel 3, the cue's next line `0x74dc73` with
+  `say(2, 0, 0)`, pace flag `0x9dade0`, and the viseme from `0x416d50` (H10 calls `0x416de0`). Rooms
+  that draw Brian's mouth themselves run one from their per-frame hook: F03 `0x4ba390` (`0x5cf3c8 = v+29`),
+  F18 `0x4c72b0`, F25 `0x4e60a0`, F30 `0x508ae0`, G01 `0x519ba0`, G02 `0x51df30` (a table at `0x5b2238`),
+  H10 `0x5388e0` (table `0x5b3b2c`) and H40 `0x577620`/`0x577460`. F03's also blinks him between lines
+  (`rand()%15 == 0` -> frame 35).
 - `0x439bb0` is the video talk step: it draws `0x416de0`'s viseme as a mouth over a held video
   still (`0x43b250`, the `.000` mouth tables; see "The held stills' mouths").
 - E10 and H10 test Brian's flag `0x9dade0` rather than the NPC's.
+- **Where the talk step runs** (read 2026-11-05). After `0x4140f0` the room waits for the line
+  in a loop of its own that calls its talk step every pass, then redraws and pumps messages while
+  `0x5fdb40` is set (H40 `0x5779a0`: `0x577200(arg)`, `0x576e60`; D07 `0x46e820`:
+  `0x46e5e0(arg)`). The wait's argument picks the talk step's mode (D07: 0, 1, 2 for frames
+  24, 54, 105). A room with two NPCs has a wait and a talk step per NPC (H40 Gustav `0x577200`
+  frame 31 + v, Feodor `0x577330` 20 + v; E04 three).
+- **The talk step's shape** (33 of them in 20 rooms, the same template): pace flag and talking
+  tests, then `w[0xa0bb16] = w[0xa81b74]; goto REST` when the line starts or its voice channel
+  has stopped, `if (w[0xa0bb16] != w[0xa81b74]) goto TALK` otherwise. REST stores the rest frame
+  per mode, then `0x412b20(1)` and the line-end bookkeeping (`0x5fdb4b`, `0x5fdb40 = 0`, the
+  cue's next line). TALK steps the counter, calls `0x416de0` and stores `base + ret` (or
+  `T[ret]`) per mode. D05 `0x45ef70` also stores the viseme to `0x5c12e4` and picks its frame
+  by game state.
+- **MSVC's select.** `neg x; sbb r, r; and r, K; add r, C` is `x != 0 ? K + C : C`. A byte
+  `and` keeps the high bytes of the -1: E06 `0x48de16` `and al, 0x88; add eax, 0xdc` gives
+  100 or 220, not 356. `interactions.py` prints it as a select (also D05, D14, E10, H42).
 
 **Who speaks** (read 2026-09-30). `say(t, row, frame)` = `0x413990` is **always Brian** (speaker 0,
 flag `0x6d4230`, `0x413700(0, ...)`). Its first argument is the cue table, not a speaker: 0 the static
