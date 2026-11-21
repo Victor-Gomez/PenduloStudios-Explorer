@@ -1,9 +1,19 @@
-# Changelog
+﻿# Changelog
 
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- **Scene composer (`SceneComposition`)**: selecting a scene archive now plays its animated props in place on the background (Play/Pause, at the animation FPS setting) and exports what is shown, with the checked layers, as a PNG or, when an animated prop is checked, as an APNG loop. Copy to clipboard copies the composed scene. Works for every game: Hollywood Monsters layers decode through their own palette block, and The Next BIG Thing's DDS occluders appear as hidden mask layers.
+
+### Fixed
+- **Scene overlays in Hollywood Monsters**: still overlays stored as sprites or row records were decoded as RGB565 without a palette in the scene view.
+- **The Next BIG Thing occluders in the scene view**: DDS occluders are classified as masks and were dropped from the overlay checklist after failing to decode as RLE.
+- **Runaway 3 props that open on a blank frame** were missing from the scene view; the still view now shows their first frame with pixels.
 
 ## [6.7.0] - 2026-10-16
 

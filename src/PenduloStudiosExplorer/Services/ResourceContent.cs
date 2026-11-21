@@ -1,4 +1,4 @@
-using PenduloStudiosExplorer.Core.FileSystem;
+﻿using PenduloStudiosExplorer.Core.FileSystem;
 using PenduloStudiosExplorer.Core.Formats;
 
 namespace PenduloStudiosExplorer.Services;
@@ -29,10 +29,10 @@ public sealed record SoundResource(string TempFilePath, AudioInfo Pcm, double Du
 public sealed record VideoResource(string TempFilePath, string? Subtitles = null) : ResourceContent;
 
 /// <summary>
-/// A scene archive selected as a whole: its background plus a summary of what it holds. The status
-/// text carries the counts; the background is shown as a still.
+/// A scene archive selected as a whole: its background plus a summary of what it holds, and the scene
+/// composed from its overlays, animated props and masks when there is a background to place them on.
 /// </summary>
-public sealed record SceneResource(DecodedImage? Background, string Summary, FsNode Archive) : ResourceContent;
+public sealed record SceneResource(DecodedImage? Background, string Summary, FsNode Archive, SceneComposition? Composition = null) : ResourceContent;
 
 /// <summary>
 /// A precomputed scene walk route mesh with its owning scene's background.

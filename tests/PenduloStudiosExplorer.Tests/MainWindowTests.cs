@@ -129,12 +129,9 @@ public class MainWindowTests : UiTestBase
 
         // Test SceneOverlayItem toggle
         var dummyImg = new Image();
-        var item = new ViewModels.SceneOverlayItem
-        {
-            DisplayName = "e01 overlay",
-            OverlayBitmap = new Avalonia.Media.Imaging.WriteableBitmap(new PixelSize(10, 10), new Vector(96, 96), Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Premul),
-            CanvasImage = dummyImg,
-        };
+        var layer = new Core.FileSystem.SceneLayer(null, Core.FileSystem.SceneLayerKind.Overlay, "e01 overlay",
+            Core.Formats.DecodedImage.Transparent(10, 10), 0, 0);
+        var item = new ViewModels.SceneOverlayItem(layer) { CanvasImage = dummyImg };
 
         Assert.True(item.IsChecked);
         item.IsChecked = false;

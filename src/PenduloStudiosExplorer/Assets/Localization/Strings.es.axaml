@@ -1,4 +1,4 @@
-<ResourceDictionary xmlns="https://github.com/avaloniaui"
+﻿<ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- Menus -->
     <x:String x:Key="Menu_File">_Archivo</x:String>
@@ -175,4 +175,9 @@
     <x:String x:Key="SceneOverlays_Title">Objetos superpuestos</x:String>
     <x:String x:Key="SceneOverlays_All">Todos</x:String>
     <x:String x:Key="SceneOverlays_None">Ninguno</x:String>
+    <x:String x:Key="SceneOverlays_Play">Reproducir</x:String>
+    <x:String x:Key="SceneOverlays_Pause">Pausa</x:String>
+    <x:String x:Key="SceneOverlays_PlayTip">Reproduce las animaciones en su sitio sobre la escena</x:String>
+    <x:String x:Key="SceneOverlays_Export">Exportar</x:String>
+    <x:String x:Key="SceneOverlays_ExportTip">Exporta la escena con las capas marcadas (APNG si hay una animación marcada)</x:String>
 </ResourceDictionary>

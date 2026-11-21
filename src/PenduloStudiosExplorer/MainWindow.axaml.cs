@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Text;
 using Avalonia;
@@ -40,6 +40,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _positionTimer;
     private readonly DispatcherTimer _videoPositionTimer;
     private readonly DispatcherTimer _animTimer;
+    private readonly DispatcherTimer _sceneTimer;
     private readonly DispatcherTimer _searchDebounceTimer;
 
     private readonly ZoomController _imageZoom;
@@ -88,6 +89,9 @@ public partial class MainWindow : Window
         _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000.0 / 15) };
         _animTimer.Tick += AnimTimer_Tick;
 
+        _sceneTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000.0 / 15) };
+        _sceneTimer.Tick += SceneTimer_Tick;
+
         _searchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _searchDebounceTimer.Tick += (_, _) =>
         {
@@ -118,6 +122,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _animTimer.Stop();
+            _sceneTimer.Stop();
             // Guard on the backing fields: if no sound/video was ever played, don't spin the native
             // player up just to tear it down.
             _mediaPlayerBacking?.Dispose();
@@ -1399,7 +1404,7 @@ public partial class MainWindow : Window
         }
         else if (_currentContent is SceneResource scene)
         {
-            image = scene.Background;
+            image = RenderShownScene() ?? scene.Background;
         }
         else if (_currentContent is RouteResource route)
         {
@@ -1948,6 +1953,7 @@ public partial class MainWindow : Window
         AnimOnionImage.IsVisible = false;
         AnimBackground.Source = null;
 
+        _sceneTimer.Stop();
         SceneOverlayLayer.Children.Clear();
         SceneOverlayLayer.Opacity = 1.0;
         if (SceneOverlayOpacitySlider is not null)
@@ -2827,128 +2833,126 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Finds overlay, animated prop, and mask children in the scene archive, decodes them, places them on
-    /// <c>SceneOverlayLayer</c>, and fills the sidebar checklist so the user can toggle each one.
+    /// Places every layer of the scene's <see cref="SceneComposition"/> on <c>SceneOverlayLayer</c> and
+    /// fills the sidebar checklist so the user can toggle, solo, play and export them. The layers were
+    /// decoded off the UI thread by <see cref="ResourceLoader.LoadScene"/>, per game.
     /// </summary>
     private void PopulateSceneOverlays(SceneResource scene)
     {
+        _sceneTimer.Stop();
+        _sceneTick = 0;
         SceneOverlayLayer.Children.Clear();
-        if (_vfs is null || scene.Background is null)
+        if (scene.Composition is not { } composition || composition.Layers.Count == 0)
         {
+            SceneOverlaysItemsControl.ItemsSource = null;
             SceneOverlaysPanel.IsVisible = false;
             return;
         }
 
         var items = new List<SceneOverlayItem>();
-        VirtualFileSystem vfs = _vfs;
-        foreach (FsNode child in scene.Archive.Children)
+        foreach (SceneLayer layer in composition.Layers)
         {
-            if (child.Kind != EntryKind.Overlay && child.Kind != EntryKind.Animation && child.Kind != EntryKind.Mask)
-                continue;
-
-            try
+            var img = new Image
             {
-                byte[] data = vfs.ReadBytes(child);
-                DecodedImage? overlayImg = null;
-                int posX = 0, posY = 0;
-                string kind = "overlay";
-                bool isMask = child.Kind == EntryKind.Mask;
+                Stretch = Stretch.None,
+                Opacity = layer.Opacity,
+                IsVisible = layer.VisibleByDefault,
+            };
+            RenderOptions.SetBitmapInterpolationMode(img, BitmapInterpolationMode.None);
+            SceneOverlayLayer.Children.Add(img);
 
-                if (child.Kind == EntryKind.Mask)
-                {
-                    int w = scene.Background.Width;
-                    int h = scene.Background.Height;
-                    overlayImg = RleMaskDecoder.TryDecode(data, idMap: null, w, h)?.Image;
-                    posX = 0;
-                    posY = 0;
-                    kind = "mask";
-                }
-                else if (child.Kind == EntryKind.Animation)
-                {
-                    int bpp = vfs.GameVersion == GameVersion.HollywoodMonsters ? 1 : 2;
-                    if (SpriteAsset.Parse(data, bpp) is { } anim)
-                    {
-                        anim.Palette = vfs.ScenePaletteFor(child);
-                        var f0 = anim.DecodeFrame(0);
-                        overlayImg = f0.Image;
-                        posX = f0.X;
-                        posY = f0.Y;
-                        kind = $"anim prop ({anim.FrameCount}f)";
-                    }
-                }
-                else if (SpriteAsset.Parse(data) is { } sprite1)
-                {
-                    var frame = sprite1.DecodeFrame(0);
-                    overlayImg = frame.Image;
-                    posX = frame.X;
-                    posY = frame.Y;
-                    kind = "overlay (sprite)";
-                }
-                else if (OverlayDecoder.TryDecode(data) is { } ov)
-                {
-                    overlayImg = ov.Image;
-                    posX = ov.Info.X;
-                    posY = ov.Info.Y;
-                    kind = ov.Info.IsRectangular ? "overlay (rect)" : "overlay";
-                }
-                else if (PngDecoder.IsPng(data))
-                {
-                    overlayImg = PngDecoder.Decode(data);
-                    posX = child.Image?.X ?? 0;
-                    posY = child.Image?.Y ?? 0;
-                    kind = "overlay (png)";
-                }
-                else if (JpegDecoder.IsJpeg(data))
-                {
-                    overlayImg = JpegDecoder.Decode(data);
-                    posX = child.Image?.X ?? 0;
-                    posY = child.Image?.Y ?? 0;
-                    kind = "overlay (jpeg)";
-                }
-
-                if (overlayImg is null) continue;
-
-                Bitmap? bmp = BitmapConverter.ToBitmap(overlayImg);
-                if (bmp is null)
-                    continue;
-
-                var img = new Image
-                {
-                    Source = bmp,
-                    Stretch = Stretch.None,
-                    Opacity = isMask ? 0.55 : 1.0,
-                    IsVisible = !isMask,
-                };
-                RenderOptions.SetBitmapInterpolationMode(img, BitmapInterpolationMode.None);
-                Canvas.SetLeft(img, posX);
-                Canvas.SetTop(img, posY);
-                SceneOverlayLayer.Children.Add(img);
-
-                var item = new SceneOverlayItem
-                {
-                    DisplayName = $"{child.Name}  {kind}",
-                    X = posX,
-                    Y = posY,
-                    OverlayBitmap = bmp,
-                    CanvasImage = img,
-                    IsChecked = !isMask,
-                };
-                items.Add(item);
-            }
-            catch (Exception ex)
-            {
-                Log.Exception($"Scene overlay '{child.GetPath()}'", ex);
-            }
+            var item = new SceneOverlayItem(layer) { CanvasImage = img };
+            item.ShowFrame(null);
+            items.Add(item);
         }
 
-        if (items.Count > 0)
+        SceneOverlaysItemsControl.ItemsSource = items;
+        SceneOverlaysPanel.IsVisible = true;
+        ScenePlayButton.IsEnabled = composition.HasAnimation;
+        UpdateScenePlaybackUi();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Scene composer: playback and export
+    // ---------------------------------------------------------------------------------------------
+
+    private int _sceneTick;
+
+    private IEnumerable<SceneOverlayItem> SceneOverlayItems =>
+        SceneOverlaysItemsControl.ItemsSource as IEnumerable<SceneOverlayItem> ?? [];
+
+    private void ScenePlay_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_sceneTimer.IsEnabled)
+            StopScenePlayback();
+        else
         {
-            SceneOverlaysItemsControl.ItemsSource = items;
-            SceneOverlaysPanel.IsVisible = true;
+            _sceneTimer.Interval = TimeSpan.FromMilliseconds(1000.0 / Math.Max(1, _settings.AnimationFps));
+            _sceneTimer.Start();
+        }
+        UpdateScenePlaybackUi();
+    }
+
+    private void SceneTimer_Tick(object? sender, EventArgs e)
+    {
+        _sceneTick++;
+        foreach (SceneOverlayItem item in SceneOverlayItems)
+            if (item.IsAnimated)
+                item.ShowFrame(_sceneTick);
+        UpdateScenePlaybackUi();
+    }
+
+    /// <summary>Stops the scene clock and puts every layer back on its still frame.</summary>
+    private void StopScenePlayback()
+    {
+        _sceneTimer.Stop();
+        foreach (SceneOverlayItem item in SceneOverlayItems)
+            item.ShowFrame(null);
+    }
+
+    private void UpdateScenePlaybackUi()
+    {
+        bool playing = _sceneTimer.IsEnabled;
+        ScenePlayButton.Content = LocalizationManager.Instance.GetString(
+            playing ? "SceneOverlays_Pause" : "SceneOverlays_Play", playing ? "Pause" : "Play");
+        SceneTickText.Text = playing ? $"#{_sceneTick}" : "";
+    }
+
+    private HashSet<SceneLayer> CheckedSceneLayers() =>
+        SceneOverlayItems.Where(i => i.IsChecked).Select(i => i.Layer).ToHashSet();
+
+    /// <summary>
+    /// The scene as it is shown: background plus the checked layers, at the current tick while playing
+    /// and at each layer's still frame while paused.
+    /// </summary>
+    private DecodedImage? RenderShownScene()
+    {
+        if (_currentContent is not SceneResource { Composition: { } composition })
+            return null;
+        HashSet<SceneLayer> visible = CheckedSceneLayers();
+        return composition.Render(_sceneTimer.IsEnabled ? _sceneTick : null, visible.Contains);
+    }
+
+    /// <summary>
+    /// Exports the composed scene with the checked layers: an APNG loop when an animated prop is among
+    /// them (through the usual animation export choices), a PNG otherwise.
+    /// </summary>
+    private async void SceneExport_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_currentContent is not SceneResource { Composition: { } composition } scene)
+            return;
+        string stem = BatchExporter.SanitizeSegment(scene.Archive.Name) + "_scene";
+        HashSet<SceneLayer> visible = CheckedSceneLayers();
+
+        if (visible.Any(l => l.Kind == SceneLayerKind.Animation))
+        {
+            StopScenePlayback();
+            UpdateScenePlaybackUi();
+            await ExportAnimationAsync(composition.ToAnimation(visible.Contains), stem + ".png");
         }
         else
         {
-            SceneOverlaysPanel.IsVisible = false;
+            await ExportImageAsync(composition.Render(null, visible.Contains), stem + ".png");
         }
     }
 

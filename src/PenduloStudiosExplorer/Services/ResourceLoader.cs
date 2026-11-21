@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text;
 using PenduloStudiosExplorer.Core.FileSystem;
 using PenduloStudiosExplorer.Core.Formats;
@@ -666,8 +666,22 @@ public static class ResourceLoader
             Log.Exception($"Scene background for '{archive.GetPath()}'", ex);
         }
 
+        SceneComposition? composition = null;
+        if (background is not null)
+        {
+            try
+            {
+                composition = SceneComposition.Build(archive, vfs,
+                    (node, ex) => Log.Exception($"Scene layer '{node.GetPath()}'", ex));
+            }
+            catch (Exception ex)
+            {
+                Log.Exception($"Scene composition for '{archive.GetPath()}'", ex);
+            }
+        }
+
         string summary = $"{archive.Name}: {backgrounds} background(s), {overlays} overlay(s), {animations} animation(s) with {frames} frame(s), {data} data entr{(data == 1 ? "y" : "ies")}";
-        return new SceneResource(background, summary, archive);
+        return new SceneResource(background, summary, archive, composition);
     }
 
     private static string DescribeRaw(FsNode node, long length, byte[]? fullData = null, bool indexed = false)

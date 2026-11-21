@@ -1,4 +1,4 @@
-using PenduloStudiosExplorer.Core.FileSystem;
+﻿using PenduloStudiosExplorer.Core.FileSystem;
 using PenduloStudiosExplorer.Core.Formats;
 using PenduloStudiosExplorer.Core.Settings;
 using Xunit;
@@ -130,6 +130,24 @@ public class TheNextBigThingTests
         // Center pixel should be non-zero alpha
         int centerIdx = (50 * 200 + 100) * 4;
         Assert.True(img.Pixels[centerIdx + 3] > 0);
+    }
+
+    [Fact]
+    public void RealInstall_ResourceA02_SceneComposerKeepsTheDdsOccluders()
+    {
+        if (!Directory.Exists(TnbtSteamDir))
+            return;
+
+        var vfs = VirtualFileSystem.Init(TnbtSteamDir, cache: ScanCache.Ephemeral());
+        FsNode a02 = vfs.Root.Children.First(c => c.Name == VirtualFileSystem.ScenesFolder)
+            .Children.First(c => c.Name.Equals("RESOURCE.A02", StringComparison.OrdinalIgnoreCase));
+
+        // The occluders are classified as masks but are DDS, not RLE runs: the composer must decode them
+        // as DDS rather than drop them, and keep them hidden until asked for.
+        SceneComposition scene = SceneComposition.Build(a02, vfs)!;
+        int[] occluders = scene.Layers.Where(l => l.Kind == SceneLayerKind.Mask).Select(l => l.Node!.EntryIndex).ToArray();
+        Assert.Superset(new HashSet<int> { 4, 6, 7 }, occluders.ToHashSet());
+        Assert.All(scene.Layers.Where(l => l.Kind == SceneLayerKind.Mask), l => Assert.False(l.VisibleByDefault));
     }
 
     [Fact]

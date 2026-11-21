@@ -1,4 +1,4 @@
-<ResourceDictionary xmlns="https://github.com/avaloniaui"
+﻿<ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- Menus -->
     <x:String x:Key="Menu_File">_File</x:String>
@@ -175,4 +175,9 @@
     <x:String x:Key="SceneOverlays_Title">Overlay Objects</x:String>
     <x:String x:Key="SceneOverlays_All">All</x:String>
     <x:String x:Key="SceneOverlays_None">None</x:String>
+    <x:String x:Key="SceneOverlays_Play">Play</x:String>
+    <x:String x:Key="SceneOverlays_Pause">Pause</x:String>
+    <x:String x:Key="SceneOverlays_PlayTip">Play the animated props in place on the scene</x:String>
+    <x:String x:Key="SceneOverlays_Export">Export</x:String>
+    <x:String x:Key="SceneOverlays_ExportTip">Export the scene with the checked layers (APNG when an animated prop is checked)</x:String>
 </ResourceDictionary>

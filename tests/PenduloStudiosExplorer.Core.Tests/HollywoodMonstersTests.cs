@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using PenduloStudiosExplorer.Core.FileSystem;
 using PenduloStudiosExplorer.Core.Formats;
 using PenduloStudiosExplorer.Core.Metadata;
@@ -1043,5 +1043,36 @@ public class HollywoodMonstersInterfaceTests
         Assert.True(vfs.RestoreVideo(videoNode, ms));
         Assert.Equal(smkBytes.Length, ms.Length);
         Assert.Equal(smkBytes, ms.ToArray());
+    }
+
+    // --- Scene composer ---
+
+    [Fact]
+    public void SceneComposition_DecodesEachLayerThroughThePaletteBlockBeforeIt()
+    {
+        using var install = new FakeHmInstall();
+        VirtualFileSystem vfs = VirtualFileSystem.Init(install.Root);
+
+        // RESOURCE.A02: one block, an overlay and a sprite, both indexed at one byte per pixel.
+        FsNode a02 = vfs.Root.Children[0].Children.First(c => c.Name == "RESOURCE.A02");
+        SceneComposition scene = SceneComposition.Build(a02, vfs)!;
+        Assert.Equal(["e02", "e03"], scene.Layers.Select(l => l.Node!.Name));
+
+        IndexedPalette palette = vfs.ScenePaletteFor(scene.Layers[1].Node!)!;
+        DecodedImage shown = scene.Render(null, _ => true);
+        var expected = new byte[4];
+        palette.ToBgra(201, expected, 0); // slot 201 is in the shared tail from RESOURCE.000
+        Assert.Equal((expected[2], expected[1], expected[0], expected[3]), Pixel(shown, 11, 20));
+        palette.ToBgra(14, expected, 0);  // the overlay's second row, second pixel
+        Assert.Equal((expected[2], expected[1], expected[0], expected[3]), Pixel(shown, 301, 41));
+
+        // RESOURCE.A03: the sprite after the second block takes that block, not the archive's first.
+        FsNode a03 = vfs.Root.Children[0].Children.First(c => c.Name == "RESOURCE.A03");
+        SceneComposition two = SceneComposition.Build(a03, vfs)!;
+        SceneLayer second = two.Layers.Single(l => l.Node!.Name == "e04");
+        IndexedPalette secondPalette = vfs.ScenePaletteFor(second.Node!)!;
+        Assert.NotSame(vfs.ScenePaletteFor(two.Layers.Single(l => l.Node!.Name == "e02").Node!), secondPalette);
+        secondPalette.ToBgra(12, expected, 0);
+        Assert.Equal((expected[2], expected[1], expected[0], expected[3]), Pixel(two.Render(null, _ => true), 40, 50));
     }
 }

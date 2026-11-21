@@ -1,4 +1,4 @@
-<Window x:Class="PenduloStudiosExplorer.MainWindow"
+﻿<Window x:Class="PenduloStudiosExplorer.MainWindow"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:PenduloStudiosExplorer"
@@ -328,6 +328,15 @@
                                                Width="34" DockPanel.Dock="Right" TextAlignment="Right" VerticalAlignment="Center"/>
                                     <Slider x:Name="SceneOverlayOpacitySlider" Minimum="0" Maximum="100" Value="100"
                                             VerticalAlignment="Center" ValueChanged="SceneOverlayOpacity_ValueChanged"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,6,0,0">
+                                    <Button x:Name="SceneExportButton" Classes="zoomBtn" Height="22" Padding="8,0" FontSize="11"
+                                            DockPanel.Dock="Right" Content="{DynamicResource SceneOverlays_Export}"
+                                            Click="SceneExport_Click" ToolTip.Tip="{DynamicResource SceneOverlays_ExportTip}"/>
+                                    <Button x:Name="ScenePlayButton" Classes="zoomBtn" Height="22" Padding="8,0" FontSize="11"
+                                            Content="{DynamicResource SceneOverlays_Play}" Click="ScenePlay_Click"
+                                            ToolTip.Tip="{DynamicResource SceneOverlays_PlayTip}"/>
+                                    <TextBlock x:Name="SceneTickText" FontSize="11" Opacity="0.75" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                 </DockPanel>
                             </StackPanel>
                             <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
