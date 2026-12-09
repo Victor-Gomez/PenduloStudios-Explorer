@@ -70,7 +70,7 @@ headers; the formats were reverse-engineered from the Steam releases and are wri
 
 ## Download
 
-Pre-built, self-contained standalone binaries for **Windows (x64)** and **Linux (x64)** are available on the **[Releases](https://github.com/Victor-Gomez/PenduloStudios-Explorer/releases/latest)** page. No .NET runtime installation is required to run them.
+Pre-built binaries for **Windows (x64)** and **Linux (x64)** are available on the **[Releases](https://github.com/Victor-Gomez/PenduloStudios-Explorer/releases/latest)** page. They are framework-dependent and require the **[.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)** on Windows (or **[.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)** on Linux).
 
 1. Download and extract the archive for your operating system (`PenduloStudiosExplorer-v*-win-x64.zip` or `PenduloStudiosExplorer-v*-linux-x64.tar.gz`).
 2. Run `PenduloStudiosExplorer.exe` (Windows) or `./PenduloStudiosExplorer` (Linux).
