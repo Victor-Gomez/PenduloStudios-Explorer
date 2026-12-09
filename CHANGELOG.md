@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.8.1] - 2026-12-09
+
+### Changed
+- Updated Avalonia packages (`Avalonia`, `Avalonia.Desktop`, `Avalonia.Themes.Fluent`, `Avalonia.Fonts.Inter`, `Avalonia.Diagnostics`, `Avalonia.Headless`, `Avalonia.Headless.XUnit`) from `11.3.22` to `11.3.23`.
+- Updated `NLayer` from `3.0.0` to `3.0.1`.
+- Updated `Microsoft.NET.Test.Sdk` from `18.11.0` to `18.12.0`.
+
 ## [6.8.0] - 2026-12-09
 
 ### Added
