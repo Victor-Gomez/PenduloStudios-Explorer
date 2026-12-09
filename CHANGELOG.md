@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [6.8.0] - 2026-12-09
 
 ### Added
 - **Scene composer (`SceneComposition`)**: selecting a scene archive now plays its animated props in place on the background (Play/Pause, at the animation FPS setting) and exports what is shown, with the checked layers, as a PNG or, when an animated prop is checked, as an APNG loop. Copy to clipboard copies the composed scene. Works for every game: Hollywood Monsters layers decode through their own palette block, and The Next BIG Thing's DDS occluders appear as hidden mask layers.
