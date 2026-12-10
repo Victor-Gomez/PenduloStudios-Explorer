@@ -77,6 +77,7 @@ public sealed class ScanCache
         public int Version { get; set; } = FormatVersion;
         public Dictionary<string, List<CachedEntry>> Archives { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, List<CachedEntry>> Hashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> PathToHash { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     private static readonly Lazy<Dictionary<string, List<CachedEntry>>> ShippedCache = new(LoadShippedCache);
@@ -111,6 +112,7 @@ public sealed class ScanCache
         _doc = doc;
         _doc.Archives ??= new(StringComparer.OrdinalIgnoreCase);
         _doc.Hashes ??= new(StringComparer.OrdinalIgnoreCase);
+        _doc.PathToHash ??= new(StringComparer.OrdinalIgnoreCase);
         _includeShipped = includeShipped;
     }
 
@@ -182,15 +184,31 @@ public sealed class ScanCache
     /// </summary>
     public List<CachedEntry>? TryGet(string archivePath)
     {
-        // Tier 1: Fast-path (path + size + timestamp in local cache)
+        // Tier 1: Fast-path (path + size + timestamp in local cache -> hash pointer or legacy direct entry)
         string key = KeyFor(archivePath);
+        string? mappedHash = null;
+        bool hasAnyHashEntries;
         lock (_gate)
         {
+            if (_doc.PathToHash.TryGetValue(key, out mappedHash))
+            {
+                if (_doc.Hashes.TryGetValue(mappedHash, out List<CachedEntry>? hashedEntries))
+                    return hashedEntries;
+            }
             if (_doc.Archives.TryGetValue(key, out List<CachedEntry>? localEntries))
                 return localEntries;
+
+            hasAnyHashEntries = _doc.Hashes.Count > 0;
         }
 
+        if (mappedHash is not null && _includeShipped && ShippedCache.Value.TryGetValue(mappedHash, out List<CachedEntry>? shippedByPointer))
+            return shippedByPointer;
+
         if (!File.Exists(archivePath))
+            return null;
+
+        // Skip hashing the whole file when neither the local hash table nor the shipped cache has anything to match.
+        if (!hasAnyHashEntries && (!_includeShipped || ShippedCache.Value.Count == 0))
             return null;
 
         // Tier 2: Hash-based lookup
@@ -209,7 +227,7 @@ public sealed class ScanCache
 
     /// <summary>
     /// Looks up entries by SHA-256 content hash. If found and <paramref name="archivePath"/> is provided,
-    /// also registers the file in the Tier 1 fast-path cache so subsequent launches require no hashing.
+    /// registers a lightweight path->hash pointer in the Tier 1 fast-path cache without duplicating entries.
     /// </summary>
     public List<CachedEntry>? TryGetByHash(string hash, string? archivePath = null)
     {
@@ -217,25 +235,21 @@ public sealed class ScanCache
 
         lock (_gate)
         {
-            if (_doc.Hashes.TryGetValue(hash, out entries))
-            {
-                // Found in local hash cache
-            }
+            _doc.Hashes.TryGetValue(hash, out entries);
         }
 
         if (entries is null && _includeShipped)
         {
-            if (ShippedCache.Value.TryGetValue(hash, out List<CachedEntry>? shippedEntries))
-                entries = shippedEntries;
+            ShippedCache.Value.TryGetValue(hash, out entries);
         }
 
         if (entries is not null && archivePath is not null)
         {
-            // Promote to Tier 1 fast-path for next launch on this machine
+            // Promote to Tier 1 fast-path pointer for next launch on this machine (without duplicating entries).
+            string key = KeyFor(archivePath);
             lock (_gate)
             {
-                _doc.Archives[KeyFor(archivePath)] = entries;
-                _doc.Hashes[hash] = entries;
+                _doc.PathToHash[key] = hash;
                 _dirty = true;
             }
         }
@@ -243,7 +257,7 @@ public sealed class ScanCache
         return entries;
     }
 
-    /// <summary>Puts entries into the cache. Stores in both the fast-path table and content-hash table.</summary>
+    /// <summary>Puts entries into the cache. Stores entries once under content-hash (if hashable) and records a Tier 1 pointer.</summary>
     public void Put(string archivePath, List<CachedEntry> entries, string? hash = null)
     {
         string key = KeyFor(archivePath);
@@ -255,14 +269,21 @@ public sealed class ScanCache
 
         lock (_gate)
         {
-            _doc.Archives[key] = entries;
             if (hash is not null)
-                _doc.Hashes[hash] = entries;
+            {
+                if (!_includeShipped || !ShippedCache.Value.ContainsKey(hash))
+                    _doc.Hashes[hash] = entries;
+                _doc.PathToHash[key] = hash;
+            }
+            else
+            {
+                _doc.Archives[key] = entries;
+            }
             _dirty = true;
         }
     }
 
-    /// <summary>Writes the cache if anything changed. Failures are swallowed: a cache that can't be written costs a rescan, nothing more.</summary>
+    /// <summary>Writes the cache atomically if anything changed. Failures are swallowed: a cache that can't be written costs a rescan, nothing more.</summary>
     public void Save()
     {
         if (string.IsNullOrEmpty(Path))
@@ -277,13 +298,17 @@ public sealed class ScanCache
             _dirty = false;
         }
 
+        string dir = System.IO.Path.GetDirectoryName(Path)!;
+        string tmp = System.IO.Path.Combine(dir, $".{System.IO.Path.GetFileName(Path)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
-            File.WriteAllText(Path, json);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, Path, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
         }
     }
 
@@ -293,6 +318,7 @@ public sealed class ScanCache
         {
             _doc.Archives.Clear();
             _doc.Hashes.Clear();
+            _doc.PathToHash.Clear();
             _dirty = true;
         }
     }

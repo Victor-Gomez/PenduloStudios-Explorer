@@ -35,23 +35,56 @@ public static class SpriteAtlasDetector
     /// <summary>Largest per-channel difference at which two painted pixels still count as the same.</summary>
     public const int ChannelTolerance = 24;
 
+    /// <summary>Maximum number of frames decoded when sampling long animations.</summary>
+    public const int MaxSampledFrames = 16;
+
     /// <summary>
     /// Whether <paramref name="asset"/> is a set of unrelated pictures rather than an animation.
-    /// Decodes every frame; a single-frame asset is never an atlas.
+    /// For short assets, decodes every frame; for long assets, samples evenly-spaced consecutive
+    /// pairs so adjacent-frame similarity stays accurate without decoding hundreds of frames.
     /// </summary>
     public static bool LooksLikeAtlas(IAnimationAsset asset)
     {
         ArgumentNullException.ThrowIfNull(asset);
 
-        var frames = new List<SpriteFrame>(asset.FrameCount);
-        for (int i = 0; i < asset.FrameCount; i++)
+        int count = asset.FrameCount;
+        if (count < 2)
+            return false;
+
+        if (count <= MaxSampledFrames)
         {
-            SpriteFrame frame = asset.DecodeFrame(i);
-            if (!frame.IsEmpty)
-                frames.Add(frame);
+            var frames = new List<SpriteFrame>(count);
+            for (int i = 0; i < count; i++)
+            {
+                SpriteFrame frame = asset.DecodeFrame(i);
+                if (!frame.IsEmpty)
+                    frames.Add(frame);
+            }
+            return LooksLikeAtlas(frames);
         }
 
-        return LooksLikeAtlas(frames);
+        // Sample evenly-spaced adjacent pairs across the timeline so we never decode 100+ frames
+        // during a cold scan while still measuring true consecutive-frame similarity.
+        const int pairCount = MaxSampledFrames / 2;
+        int standalone = 0;
+        int pairsEvaluated = 0;
+        for (int p = 0; p < pairCount; p++)
+        {
+            int idx = (int)((long)p * (count - 1) / pairCount);
+            if (idx + 1 >= count)
+                idx = count - 2;
+
+            SpriteFrame a = asset.DecodeFrame(idx);
+            SpriteFrame b = asset.DecodeFrame(idx + 1);
+            if (a.IsEmpty || b.IsEmpty)
+                continue;
+
+            pairsEvaluated++;
+            if (Similarity(a, b) < StandaloneSimilarity)
+                standalone++;
+        }
+
+        return pairsEvaluated >= 2 && standalone >= StandaloneShare * pairsEvaluated;
     }
 
     /// <summary>The decision on frames already decoded. Empty frames are skipped.</summary>

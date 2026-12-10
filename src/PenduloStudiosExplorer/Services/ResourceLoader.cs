@@ -20,7 +20,6 @@ public static class ResourceLoader
         ArgumentNullException.ThrowIfNull(vfs);
 
         bool indexed = vfs.GameVersion == GameVersion.HollywoodMonsters;
-        int bytesPerPixel = indexed ? 1 : 2;
 
         if (node.IsDirectory)
         {
@@ -90,213 +89,22 @@ public static class ResourceLoader
             switch (node.Kind)
             {
                 case EntryKind.Background:
-                {
-                    byte[] data = vfs.ReadBytes(node);
-                    if (indexed)
-                    {
-                        ImageInfo? bgInfo = node.Image;
-                        if (bgInfo is null || (long)bgInfo.Width * bgInfo.Height != data.Length)
-                        {
-                            if (RasterDecoder.DetectIndexed(data) is not { } detected)
-                                return new ErrorResource($"'{node.GetPath()}' no longer decodes as an indexed raster.");
-                            bgInfo = new ImageInfo { Width = detected.Width, Height = detected.Height };
-                        }
-                        IndexedPalette bgPalette = vfs.ScenePaletteFor(node) ?? IndexedPalette.Grayscale;
-                        return new ImageResource(
-                            RasterDecoder.DecodeIndexed(data, bgInfo.Width, bgInfo.Height, bgPalette),
-                            0, 0, false, "background");
-                    }
-                    if (PngDecoder.IsPng(data))
-                    {
-                        if (PngDecoder.Decode(data) is { } pngImg)
-                            return new ImageResource(pngImg, 0, 0, false, "background");
-                        return new ErrorResource($"'{node.GetPath()}' failed to decode as PNG.");
-                    }
-                    if (JpegDecoder.IsJpeg(data))
-                    {
-                        if (JpegDecoder.Decode(data) is { } jpgImg)
-                            return new ImageResource(jpgImg, 0, 0, false, "background");
-                        return new ErrorResource($"'{node.GetPath()}' failed to decode as JPEG.");
-                    }
-                    if (BmpDecoder.IsBmp(data))
-                    {
-                        if (BmpDecoder.Decode(data) is { } bmpImg)
-                            return new ImageResource(bmpImg, 0, 0, false, "background");
-                        return new ErrorResource($"'{node.GetPath()}' failed to decode as BMP.");
-                    }
-                    if (CursorAtlasDecoder.IsAtlas(data))
-                    {
-                        return new ImageResource(CursorAtlasDecoder.DecodeAtlas(data), 0, 0, false, "cursor atlas");
-                    }
-                    ImageInfo? info = node.Image;
-                    if (info is null || info.Width * info.Height * 2 != data.Length)
-                    {
-                        // The scan said raster but the geometry is missing or stale: detect again.
-                        if (RasterDecoder.TryDecode(data, vfs.GameVersion) is not { } re)
-                            return new ErrorResource($"'{node.GetPath()}' no longer decodes as a raster.");
-                        return new ImageResource(re.Image, 0, 0, false, re.Info.IsMask ? "mask layer" : "background");
-                    }
-                    DecodedImage image = RasterDecoder.Decode(data, info.Width, info.Height);
-                    return new ImageResource(image, 0, 0, false, info.IsMask ? "mask layer" : "background");
-                }
+                    return ToResourceContent(AssetDecoder.DecodeBackground(node, vfs));
 
                 case EntryKind.Mask:
-                {
-                    byte[] data = vfs.ReadBytes(node);
-                    if (DdsDecoder.IsDds(data))
-                    {
-                        if (DdsDecoder.Decode(data, colorSeed: node.EntryIndex) is { } ddsImg)
-                            return new ImageResource(ddsImg, 0, 0, true, "occluder mask");
-                        return new ErrorResource($"'{node.GetPath()}' failed to decode as DDS mask.");
-                    }
-                    if (PngDecoder.IsPng(data))
-                    {
-                        if (PngDecoder.Decode(data) is { } pngImg)
-                            return new ImageResource(pngImg, node.Image?.X ?? 0, node.Image?.Y ?? 0, true, "mask layer");
-                        return new ErrorResource($"'{node.GetPath()}' failed to decode as PNG mask.");
-                    }
-                    byte[]? table1536 = vfs.SceneAttributeTableFor(node);
-                    byte[]? idMap = table1536 is not null ? RleMaskDecoder.ExtractObjectMapping(table1536) : null;
-                    ImageInfo? info = node.Image;
-
-                    int? sceneW = info?.Width;
-                    int? sceneH = info?.Height;
-                    if (sceneW is null)
-                    {
-                        var bg = vfs.SceneBackgroundFor(node);
-                        if (bg is not null)
-                        {
-                            sceneW = bg.Width;
-                            sceneH = bg.Height;
-                        }
-                    }
-
-                    if (SparseMaskDecoder.Detect(data, sceneW, sceneH) is { } smInfo)
-                    {
-                        int w = sceneW ?? smInfo.Width;
-                        int h = sceneH ?? smInfo.Height;
-                        DecodedImage img = SparseMaskDecoder.Decode(data, w, h, idMap, colorSeed: node.EntryIndex);
-                        return new ImageResource(img, 0, 0, true, "scene mask");
-                    }
-
-                    if (SpanMaskDecoder.IsSpanMask(data))
-                    {
-                        DecodedImage img = SpanMaskDecoder.Decode(data);
-                        return new ImageResource(img, info?.X ?? 0, info?.Y ?? 0, true, "polygon mask");
-                    }
-
-                    if (info is null)
-                    {
-                        if (RleMaskDecoder.TryDecode(data, idMap, sceneW, sceneH, table1536) is not { } md)
-                            return new ErrorResource($"'{node.GetPath()}' no longer parses as an RLE scene mask.");
-                        return new ImageResource(md.Image, 0, 0, true, "scene mask");
-                    }
-                    DecodedImage image = RleMaskDecoder.Decode(data, info.Width, info.Height, idMap, table1536);
-                    return new ImageResource(image, 0, 0, true, "scene mask");
-                }
+                    return ToResourceContent(AssetDecoder.DecodeMask(node, vfs));
 
                 case EntryKind.Overlay:
-                {
-                    byte[] data = vfs.ReadBytes(node);
-                    if (DdsDecoder.IsDds(data))
-                    {
-                        if (DdsDecoder.Decode(data, colorSeed: node.EntryIndex) is { } ddsImg)
-                            return new ImageResource(ddsImg, 0, 0, true, "overlay");
-                        return new ErrorResource($"'{node.GetPath()}' failed to decode as DDS overlay.");
-                    }
-                    if (PngDecoder.IsPng(data))
-                    {
-                        if (PngDecoder.Decode(data) is { } pngImg)
-                        {
-                            bool hasBg = vfs.SceneBackgroundFor(node) is not null;
-                            int x = node.Image?.X ?? 0;
-                            int y = node.Image?.Y ?? 0;
-                            bool isChildOfFolder = node.Parent?.Kind == EntryKind.Folder;
-                            bool positioned = !isChildOfFolder && (hasBg || x != 0 || y != 0);
-                            string kind = positioned ? "overlay" : "sprite";
-                            return new ImageResource(pngImg, x, y, positioned, kind);
-                        }
-                        return new ErrorResource($"'{node.GetPath()}' failed to decode as PNG.");
-                    }
-                    if (JpegDecoder.IsJpeg(data))
-                    {
-                        if (JpegDecoder.Decode(data) is { } jpgImg)
-                        {
-                            bool hasBg = vfs.SceneBackgroundFor(node) is not null;
-                            int x = node.Image?.X ?? 0;
-                            int y = node.Image?.Y ?? 0;
-                            bool isChildOfFolder = node.Parent?.Kind == EntryKind.Folder;
-                            bool positioned = !isChildOfFolder && (hasBg || x != 0 || y != 0);
-                            string kind = positioned ? "overlay" : "sprite";
-                            return new ImageResource(jpgImg, x, y, positioned, kind);
-                        }
-                        return new ErrorResource($"'{node.GetPath()}' failed to decode as JPEG.");
-                    }
-                    if (SpriteAsset.Parse(data, bytesPerPixel) is { } sprite1)
-                    {
-                        sprite1.Palette = vfs.ScenePaletteFor(node);
-                        var frame = sprite1.DecodeFrame(0);
-                        if (frame.Image is null)
-                            return new ErrorResource($"'{node.GetPath()}' has empty overlay frame.");
-                        return new ImageResource(frame.Image, frame.X, frame.Y, true, "overlay");
-                    }
-                    if (OverlayDecoder.TryDecode(data, bytesPerPixel, vfs.ScenePaletteFor(node)) is not { } ov)
-                        return new ErrorResource($"'{node.GetPath()}' no longer parses as an overlay.");
-                    return new ImageResource(ov.Image, ov.Info.X, ov.Info.Y, true, ov.Info.IsRectangular ? "overlay (rectangular)" : "overlay");
-                }
+                    return ToResourceContent(AssetDecoder.DecodeOverlay(node, vfs));
 
                 case EntryKind.Animation:
-                {
-                    byte[] data = vfs.ReadBytes(node);
-                    if (YesterdayImagePackage.Detect(data) is { } pkg)
-                    {
-                        return new AnimationResource(pkg);
-                    }
-                    if (vfs.GameVersion == GameVersion.HollywoodMonsters && data.Length == HollywoodItemIconsAsset.TotalBytes)
-                    {
-                        var icons = new HollywoodItemIconsAsset(data);
-                        IndexedPalette? sharedPal = vfs.SharedPalette(80);
-                        icons.Palette = sharedPal is not null ? IndexedPalette.Grayscale.WithTail(sharedPal) : vfs.ScenePaletteFor(node);
-                        return new AnimationResource(icons);
-                    }
-                    SpriteAsset? asset = SpriteAsset.Parse(data, bytesPerPixel);
-                    if (asset is null)
-                        return new ErrorResource($"'{node.GetPath()}' no longer parses as a sprite animation.");
-                    asset.Palette = vfs.ScenePaletteFor(node);
-                    return new AnimationResource(asset);
-                }
+                    return ToResourceContent(AssetDecoder.DecodeAnimation(node, vfs));
 
                 case EntryKind.CharacterAnimation:
-                {
-                    byte[] data = vfs.ReadBytes(node);
-                    int bpp = vfs.GameVersion == GameVersion.Runaway1 ? 1 : 2;
-                    CharacterSpriteAsset? asset = CharacterSpriteAsset.Parse(data, bpp);
-                    if (asset is null)
-                        return new ErrorResource($"'{node.GetPath()}' no longer parses as a character animation.");
-                    if (bpp == 1)
-                        asset.Palette = vfs.CharacterPaletteFor(node);
-                    return new AnimationResource(asset);
-                }
+                    return ToResourceContent(AssetDecoder.DecodeCharacterAnimation(node, vfs));
 
                 case EntryKind.ActorAnimation:
-                {
-                    // The node carries the run slot; everything else about the animation follows from
-                    // which slot that is, so the frame table is fetched rather than remembered.
-                    if (node.ArchivePath is null || ActorArchive.FromDataSlot(node.EntryIndex) is not { } animation)
-                        return new ErrorResource($"'{node.GetPath()}' is not a slot any actor group claims.");
-
-                    byte[]? table = ActorArchive.ReadFrameTable(node.ArchivePath, animation);
-                    if (table is null)
-                        return new ErrorResource($"'{node.GetPath()}' has no frame table at slot {animation.TableSlot}.");
-
-                    byte[] data = vfs.ReadBytes(node);
-                    CharacterSpriteAsset? asset = CharacterSpriteAsset.Parse(
-                        table, animation.FrameCount, data, animation.Geometry);
-                    if (asset is null)
-                        return new ErrorResource($"'{node.GetPath()}' no longer parses as an actor animation.");
-                    asset.Palette = vfs.CharacterPaletteFor(node);
-                    return new AnimationResource(asset);
-                }
+                    return ToResourceContent(AssetDecoder.DecodeActorAnimation(node, vfs));
 
                 case EntryKind.Music:
                 case EntryKind.Ambient:
@@ -399,105 +207,16 @@ public static class ResourceLoader
                 }
 
                 case EntryKind.Font:
-                {
-                    if (node.ArchivePath is not null && Path.GetFileName(node.ArchivePath).Equals("RESOURCE.FNT", StringComparison.OrdinalIgnoreCase))
-                    {
-                        byte[] fntBytes = File.ReadAllBytes(node.ArchivePath);
-                        var fonts = YesterdayFontArchive.ReadFonts(fntBytes);
-                        var match = fonts.FirstOrDefault(f => f.Index == node.EntryIndex) ?? (fonts.Count > 0 ? fonts[0] : null);
-                        if (match is not null)
-                        {
-                            DecodedImage img = FontDecoder.DecodeRgb24(match.BitmapRgb, match.Glyphs);
-                            return new ImageResource(img, 0, 0, false, $"{match.Name}, {match.Glyphs.Length} glyphs (24-bit outlined)");
-                        }
-                    }
-
-                    byte[] data = vfs.ReadBytes(node);
-                    int recordSize = FontDecoder.RecordSizeFor(vfs.GameVersion);
-                    // A glyph table entry (a whole number of records, small) → informational text.
-                    if (data.Length % recordSize == 0 && data.Length <= 10_000)
-                    {
-                        var glyphs = FontDecoder.ReadGlyphTable(data, recordSize);
-                        int lineHeight = 0;
-                        foreach (var g in glyphs)
-                            lineHeight = Math.Max(lineHeight, g.Top + g.Height);
-                        var sb = new StringBuilder();
-                        sb.Append($"Glyph table: {glyphs.Length} glyphs, line height {lineHeight}\n\n");
-                        for (int i = 0; i < glyphs.Length; i++)
-                        {
-                            var g = glyphs[i];
-                            sb.Append($"  [{i,3}]  offset {g.Offset,5}  top {g.Top,2}  {g.Width}×{g.Height}\n");
-                        }
-                        return new TextResource(sb.ToString());
-                    }
-                    // A glyph bitmap entry: find the neighbouring table to decode it.
-                    // The table is the next slot; look for it in the tree.
-                    byte[]? tableData = FindFontTableData(node, vfs);
-                    if (tableData is not null && FontDecoder.IsGlyphTable(tableData, data.Length, recordSize))
-                    {
-                        var glyphs = FontDecoder.ReadGlyphTable(tableData, recordSize);
-                        return new ImageResource(FontDecoder.Decode(data, glyphs), 0, 0, false, $"font, {glyphs.Length} glyphs");
-                    }
-                    return new ErrorResource($"'{node.GetPath()}' is tagged as a font but its glyph table was not found.");
-                }
+                    return ToResourceContent(AssetDecoder.DecodeFont(node, vfs));
 
                 case EntryKind.Savegame:
-                {
-                    byte[] data = vfs.ReadBytes(node);
-                    if (data.Length >= SavegameArchive.ThumbnailBytes)
-                    {
-                        DecodedImage thumb = SavegameArchive.DecodeThumbnail(data);
-                        int slot = SavegameArchive.GetSlotNumber(node.Name);
-                        SavegameInfo info = SavegameArchive.ReadMetadata(data, slot, vfs.GameVersion);
-                        string sceneDesc = info.SceneArchiveName is not null
-                            ? $"{info.SceneArchiveName} — {PenduloStudiosExplorer.Core.Metadata.SceneCatalog.GetSceneTitle(info.SceneArchiveName, vfs.Language, vfs.GameVersion)}"
-                            : $"Scene {info.SceneId}";
-
-                        var sb = new StringBuilder();
-                        sb.AppendLine($"Savegame Slot {slot:000}");
-                        if (!string.IsNullOrEmpty(info.Name))
-                            sb.AppendLine($"Name: {info.Name}");
-                        if (!string.IsNullOrEmpty(info.Action))
-                            sb.AppendLine($"Action: {info.Action}");
-                        sb.AppendLine($"Scene: {sceneDesc}");
-                        sb.AppendLine($"Actor Position: ({info.ActorX}, {info.ActorY})");
-                        sb.AppendLine($"Scene Viewport: ({info.ViewX}, {info.ViewY})");
-                        sb.AppendLine($"Inventory Count: {info.InventoryCount} items");
-                        sb.AppendLine($"Thumbnail: 204×120 RGB565 (5x scale reduction)");
-
-                        return new ImageResource(thumb, 0, 0, false, sb.ToString().TrimEnd());
-                    }
-                    return new ErrorResource($"Save file '{node.Name}' is truncated ({data.Length} bytes).");
-                }
+                    return ToResourceContent(AssetDecoder.DecodeSavegame(node, vfs));
 
                 case EntryKind.SceneTable:
                 {
                     byte[] data = vfs.ReadBytes(node);
                     var sb = new StringBuilder();
-                    sb.AppendLine($"Scene Table Entry: {node.Name}");
-                    if (node.Image is { } img)
-                        sb.AppendLine($"Scene Geometry: {img.Width}×{img.Height} px");
-
-                    int width = data.Length >= 2 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data) : 0;
-                    int height = data.Length >= 4 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[2..]) : 0;
-                    sb.AppendLine($"Dimensions: {width}×{height} px");
-                    sb.AppendLine($"Record Size: {data.Length} bytes");
-
-                    var cameraPoints = new List<(float X, float Y)>();
-                    for (int p = 20; p + 8 <= data.Length && p < 120; p += 8)
-                    {
-                        float x = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(p));
-                        float y = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(p + 4));
-                        if (float.IsFinite(x) && float.IsFinite(y) && x >= 0 && x <= 4000 && y >= 0 && y <= 3000)
-                            cameraPoints.Add((x, y));
-                    }
-                    if (cameraPoints.Count > 0)
-                    {
-                        sb.AppendLine($"\nCamera / Viewpoint Coordinates ({cameraPoints.Count}):");
-                        for (int i = 0; i < cameraPoints.Count; i++)
-                            sb.AppendLine($"  Point {i + 1}: ({cameraPoints[i].X:F1}, {cameraPoints[i].Y:F1})");
-                    }
-
+                    sb.Append(AssetDecoder.FormatSceneTableSummary(node, data));
                     sb.AppendLine("\nRaw hex view:");
                     sb.Append(RawFormat.ToHexDump(data.AsSpan(0, Math.Min(data.Length, 256))));
                     return new TextResource(sb.ToString());
@@ -742,9 +461,16 @@ public static class ResourceLoader
         return baseDesc;
     }
 
-    private static bool IsPaletteSized(long length) =>
-        length is >= IndexedPalette.MinBlockBytes and <= IndexedPalette.FullBlockBytes &&
-        length % IndexedPalette.BytesPerColor == 0;
+    private static ResourceContent ToResourceContent(DecodedAsset asset) => asset switch
+    {
+        DecodedImageAsset img => new ImageResource(img.Image, img.X, img.Y, img.Positioned, img.KindLabel),
+        DecodedAnimationAsset anim => new AnimationResource(anim.Asset),
+        DecodedTextAsset txt => new TextResource(txt.Text),
+        DecodedErrorAsset err => new ErrorResource(err.Message),
+        _ => new ErrorResource("Unsupported decoded asset."),
+    };
+
+    private static bool IsPaletteSized(long length) => AssetDecoder.IsPaletteSized(length);
 
     private static string FormatAttributeTableBreakdown(byte[] data)
     {

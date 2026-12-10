@@ -50,6 +50,7 @@ public sealed class FsNodeViewModel : INotifyPropertyChanged
     private static readonly Dictionary<string, IImage> IconCache = [];
 
     private readonly VirtualFileSystem? _vfs;
+    private readonly HashSet<FsNode>? _visibleFilter;
     private bool _childrenLoaded;
     private bool _isExpanded;
 
@@ -61,60 +62,150 @@ public sealed class FsNodeViewModel : INotifyPropertyChanged
     public ObservableCollection<FsNodeViewModel> Children { get; } = [];
 
     public FsNodeViewModel(FsNode node, VirtualFileSystem vfs)
-        : this(node, vfs, isPlaceholder: false, eagerChildren: null)
+        : this(node, vfs, isPlaceholder: false, visibleFilter: null)
     {
     }
 
-    private FsNodeViewModel(FsNode node, VirtualFileSystem? vfs, bool isPlaceholder, List<FsNodeViewModel>? eagerChildren)
+    private FsNodeViewModel(FsNode node, VirtualFileSystem? vfs, bool isPlaceholder, HashSet<FsNode>? visibleFilter)
     {
         Node = node;
         _vfs = vfs;
+        _visibleFilter = visibleFilter;
         IsPlaceholder = isPlaceholder;
 
-        if (eagerChildren is not null)
+        if (!isPlaceholder && HasVisibleChildren(node, visibleFilter))
         {
-            _childrenLoaded = true;
-            foreach (FsNodeViewModel child in eagerChildren)
-                Children.Add(child);
-            // Deliberately NOT auto-expanded: with a broad filter almost every folder contains a match,
-            // so forcing every matching directory open would expand the whole tree.
-        }
-        else if (!isPlaceholder && node.Children.Count > 0)
-        {
-            Children.Add(new FsNodeViewModel(node, vfs: null, isPlaceholder: true, eagerChildren: null));
+            Children.Add(new FsNodeViewModel(node, vfs: null, isPlaceholder: true, visibleFilter: null));
         }
     }
 
-    /// <summary>
-    /// Eagerly builds a pruned view of the tree rooted at <paramref name="node"/> containing only file
-    /// nodes matching <paramref name="matchesFile"/> and the directories needed to reach them. Returns
-    /// <see langword="null"/> if nothing under <paramref name="node"/> matches.
-    /// </summary>
-    public static FsNodeViewModel? BuildFiltered(FsNode node, VirtualFileSystem vfs, Func<FsNode, bool> matchesFile)
+    private static bool HasVisibleChildren(FsNode node, HashSet<FsNode>? visibleFilter)
     {
-        if (node.IsFile)
-            return matchesFile(node) ? new FsNodeViewModel(node, vfs, isPlaceholder: false, eagerChildren: []) : null;
-
-        var matchingChildren = new List<FsNodeViewModel>();
-
-        foreach (FsNode dir in vfs.GetDirectories(node))
+        if (node.Children.Count == 0)
+            return false;
+        if (visibleFilter is null)
+            return true;
+        foreach (FsNode child in node.Children)
         {
-            FsNodeViewModel? childVm = BuildFiltered(dir, vfs, matchesFile);
-            if (childVm is not null)
-                matchingChildren.Add(childVm);
+            if (visibleFilter.Contains(child))
+                return true;
         }
+        return false;
+    }
 
-        foreach (FsNode file in vfs.GetFiles(node))
-        {
-            FsNodeViewModel? childVm = BuildFiltered(file, vfs, matchesFile);
-            if (childVm is not null)
-                matchingChildren.Add(childVm);
-        }
-
-        if (matchingChildren.Count == 0)
+    /// <summary>
+    /// Computes the set of matching nodes on a background thread and returns a lazy root
+    /// <see cref="FsNodeViewModel"/> whose children are materialized on demand as folders expand.
+    /// Returns <see langword="null"/> if nothing under <paramref name="node"/> matches.
+    /// </summary>
+    public static FsNodeViewModel? BuildFiltered(
+        FsNode node,
+        VirtualFileSystem vfs,
+        Func<FsNode, bool> matchesFile,
+        CancellationToken cancellationToken = default)
+    {
+        var visible = new HashSet<FsNode>();
+        if (!CollectVisible(node, matchesFile, visible, cancellationToken))
             return null;
 
-        return new FsNodeViewModel(node, vfs, isPlaceholder: false, eagerChildren: matchingChildren);
+        return new FsNodeViewModel(node, vfs, isPlaceholder: false, visibleFilter: visible);
+    }
+
+    /// <summary>
+    /// Top-down variant where <paramref name="tokens"/> are checked once per directory rather than
+    /// re-walking ancestor chains for every leaf.
+    /// </summary>
+    public static FsNodeViewModel? BuildFilteredByTokens(
+        FsNode node,
+        VirtualFileSystem vfs,
+        Func<FsNode, bool> matchesType,
+        string[] tokens,
+        CancellationToken cancellationToken = default)
+    {
+        var visible = new HashSet<FsNode>();
+        if (!CollectVisibleByTokens(node, matchesType, tokens, ancestorMask: 0UL, visible, cancellationToken))
+            return null;
+
+        return new FsNodeViewModel(node, vfs, isPlaceholder: false, visibleFilter: visible);
+    }
+
+    private static bool CollectVisible(FsNode node, Func<FsNode, bool> matchesFile, HashSet<FsNode> visible, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (node.IsFile)
+        {
+            if (!matchesFile(node))
+                return false;
+            visible.Add(node);
+            return true;
+        }
+
+        bool any = false;
+        foreach (FsNode child in node.Children)
+        {
+            if (CollectVisible(child, matchesFile, visible, ct))
+                any = true;
+        }
+        if (any)
+            visible.Add(node);
+        return any;
+    }
+
+    private static bool CollectVisibleByTokens(
+        FsNode node,
+        Func<FsNode, bool> matchesType,
+        string[] tokens,
+        ulong ancestorMask,
+        HashSet<FsNode> visible,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (node.IsFile)
+        {
+            if (!matchesType(node))
+                return false;
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                if (i < 64 && (ancestorMask & (1UL << i)) != 0)
+                    continue;
+                string tok = tokens[i];
+                if (!node.DisplayName.Contains(tok, StringComparison.OrdinalIgnoreCase) &&
+                    !node.Name.Contains(tok, StringComparison.OrdinalIgnoreCase) &&
+                    (node.Subtitle is null || !node.Subtitle.Contains(tok, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return false;
+                }
+            }
+            visible.Add(node);
+            return true;
+        }
+
+        ulong mask = ancestorMask;
+        if (node.Parent is not null)
+        {
+            for (int i = 0; i < tokens.Length && i < 64; i++)
+            {
+                if ((mask & (1UL << i)) != 0)
+                    continue;
+                string tok = tokens[i];
+                if (node.DisplayName.Contains(tok, StringComparison.OrdinalIgnoreCase) ||
+                    node.Name.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                {
+                    mask |= 1UL << i;
+                }
+            }
+        }
+
+        bool any = false;
+        foreach (FsNode child in node.Children)
+        {
+            if (CollectVisibleByTokens(child, matchesType, tokens, mask, visible, ct))
+                any = true;
+        }
+        if (any)
+            visible.Add(node);
+        return any;
     }
 
     public bool IsDirectory => Node.IsDirectory;
@@ -203,10 +294,16 @@ public sealed class FsNodeViewModel : INotifyPropertyChanged
             return;
 
         foreach (FsNode dir in _vfs.GetDirectories(Node))
-            Children.Add(new FsNodeViewModel(dir, _vfs));
+        {
+            if (_visibleFilter is null || _visibleFilter.Contains(dir))
+                Children.Add(new FsNodeViewModel(dir, _vfs, isPlaceholder: false, _visibleFilter));
+        }
 
         foreach (FsNode file in _vfs.GetFiles(Node))
-            Children.Add(new FsNodeViewModel(file, _vfs));
+        {
+            if (_visibleFilter is null || _visibleFilter.Contains(file))
+                Children.Add(new FsNodeViewModel(file, _vfs, isPlaceholder: false, _visibleFilter));
+        }
     }
 
     /// <summary>Recursively expands this directory and all descendant directories.</summary>

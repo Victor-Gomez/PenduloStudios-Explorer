@@ -1,26 +1,30 @@
-﻿using System.IO;
+﻿using System.Diagnostics;
+using System.IO;
 
 namespace PenduloStudiosExplorer.Services;
 
 /// <summary>
-/// Owns a single fixed scratch directory (<c>PenduloStudiosExplorer/</c> under the OS temp folder) that every extracted sound/video/PNG
-/// frame is written into. The directory is wiped wholesale on startup (sweeping up after any prior crash)
-/// and again on exit. No per-item tracking -- callers just ask for a unique path inside the scratch dir.
+/// Owns a per-process scratch directory (<c>PenduloStudiosExplorer/pid_&lt;pid&gt;/</c> under the OS temp
+/// folder) that extracted sound/video/PNG frames are written into. Scoped by PID so concurrent
+/// instances never clobber each other; dead-process folders are swept on startup, and callers can
+/// eagerly <see cref="Release"/> superseded media files instead of waiting for process exit.
 /// </summary>
 public sealed class TempFileTracker
 {
-    public string ScratchDirectory { get; } = Path.Combine(Path.GetTempPath(), "PenduloStudiosExplorer");
+    private static string RootDirectory => Path.Combine(Path.GetTempPath(), "PenduloStudiosExplorer");
+
+    public string ScratchDirectory { get; } = Path.Combine(RootDirectory, $"pid_{Environment.ProcessId}");
 
     public TempFileTracker()
     {
-        // Sweep any leftovers from a prior crashed session, then re-create empty.
-        Cleanup();
+        SweepDeadSessions();
         Directory.CreateDirectory(ScratchDirectory);
     }
 
     /// <summary>Returns a fresh, unique file path inside the scratch dir with the given extension (leading dot).</summary>
     public string CreateTempFile(string extension)
     {
+        Directory.CreateDirectory(ScratchDirectory);
         return Path.Combine(ScratchDirectory, $"{Guid.NewGuid():N}{extension}");
     }
 
@@ -32,7 +36,29 @@ public sealed class TempFileTracker
         return path;
     }
 
-    /// <summary>Deletes the entire scratch directory and everything in it. Best-effort; individual failures are swallowed.</summary>
+    /// <summary>
+    /// Best-effort deletion of a superseded temp file inside <see cref="ScratchDirectory"/> so
+    /// browsing many large Bink videos or audio tracks does not accumulate gigabytes until exit.
+    /// </summary>
+    public void Release(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return;
+        try
+        {
+            string full = Path.GetFullPath(path);
+            if (!full.StartsWith(ScratchDirectory, StringComparison.OrdinalIgnoreCase))
+                return;
+            if (File.Exists(full))
+                File.Delete(full);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // LibVLC may still be releasing its handle; Cleanup() on exit will sweep it.
+        }
+    }
+
+    /// <summary>Deletes this session's scratch directory and everything in it. Best-effort; individual failures are swallowed.</summary>
     public void Cleanup()
     {
         try
@@ -42,11 +68,59 @@ public sealed class TempFileTracker
         }
         catch (IOException)
         {
-            // A file might still be locked (e.g. LibVLC holding a WAV open). The OS temp folder
-            // gets swept eventually, and startup will retry.
         }
         catch (UnauthorizedAccessException)
         {
+        }
+    }
+
+    private static void SweepDeadSessions()
+    {
+        try
+        {
+            if (!Directory.Exists(RootDirectory))
+                return;
+
+            foreach (string entry in Directory.EnumerateFileSystemEntries(RootDirectory))
+            {
+                string name = Path.GetFileName(entry);
+                if (name.StartsWith("pid_", StringComparison.Ordinal) && int.TryParse(name.AsSpan(4), out int pid))
+                {
+                    if (pid == Environment.ProcessId || IsProcessAlive(pid))
+                        continue;
+                }
+
+                try
+                {
+                    if (Directory.Exists(entry))
+                        Directory.Delete(entry, recursive: true);
+                    else if (File.Exists(entry))
+                        File.Delete(entry);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static bool IsProcessAlive(int pid)
+    {
+        try
+        {
+            using Process p = Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
         }
     }
 }

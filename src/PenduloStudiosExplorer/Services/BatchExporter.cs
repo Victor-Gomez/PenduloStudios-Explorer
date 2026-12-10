@@ -51,43 +51,60 @@ public static class BatchExporter
 
         int exported = 0, skipped = 0, failed = 0;
         var failedPaths = new List<string>();
+        var failedGate = new object();
         string rootPath = root.GetPath();
 
         List<FsNode> files = root.IsFile ? [root] : vfs.EnumerateFiles(root).ToList();
         int total = files.Count;
         int index = 0;
 
+        // Pre-create destination directories once so parallel workers never race on CreateDirectory.
+        var workItems = new List<(FsNode File, string RelativePath, string DestDir)>(files.Count);
+        var createdDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (FsNode file in files)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            index++;
             string relativePath = RelativePath(rootPath, file.GetPath());
             int lastSlash = relativePath.LastIndexOf('\\');
             string relativeDir = lastSlash >= 0 ? relativePath[..lastSlash] : string.Empty;
             string destinationDir = Path.Combine(outputDirectory, SanitizeRelativePath(relativeDir));
+            if (createdDirs.Add(destinationDir))
+                Directory.CreateDirectory(destinationDir);
+            workItems.Add((file, relativePath, destinationDir));
+        }
 
+        var parallelOptions = new ParallelOptions
+        {
+            CancellationToken = cancellationToken,
+            MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 6),
+        };
+
+        Parallel.ForEach(workItems, parallelOptions, item =>
+        {
             BatchExportResult result;
             try
             {
-                Directory.CreateDirectory(destinationDir);
-                result = ExportOne(file, vfs, destinationDir, options);
+                result = ExportOne(item.File, vfs, item.DestDir, options);
             }
             catch (Exception ex)
             {
-                Log.Exception($"Batch export '{file.GetPath()}'", ex);
+                Log.Exception($"Batch export '{item.File.GetPath()}'", ex);
                 result = BatchExportResult.Failed;
             }
 
             switch (result)
             {
-                case BatchExportResult.Exported: exported++; break;
-                case BatchExportResult.SkippedUnsupported: skipped++; break;
-                case BatchExportResult.Failed: failed++; failedPaths.Add(relativePath); break;
+                case BatchExportResult.Exported: Interlocked.Increment(ref exported); break;
+                case BatchExportResult.SkippedUnsupported: Interlocked.Increment(ref skipped); break;
+                case BatchExportResult.Failed:
+                    Interlocked.Increment(ref failed);
+                    lock (failedGate)
+                        failedPaths.Add(item.RelativePath);
+                    break;
             }
 
-            progress?.Invoke(new BatchExportProgress(relativePath, result, index, total));
-        }
+            int completed = Interlocked.Increment(ref index);
+            progress?.Invoke(new BatchExportProgress(item.RelativePath, result, completed, total));
+        });
 
         return new BatchExportSummary(exported, skipped, failed, failedPaths);
     }
@@ -125,160 +142,79 @@ public static class BatchExporter
         string name = SanitizeSegment(ExportFileName(file));
         string path = Path.Combine(destinationDir, name);
         bool indexed = vfs.GameVersion == GameVersion.HollywoodMonsters;
-        int bytesPerPixel = indexed ? 1 : 2;
 
         switch (file.Kind)
         {
             case EntryKind.Background:
             {
                 byte[] data = vfs.ReadBytes(file);
-                ImageInfo? info = file.Image;
-                DecodedImage image;
-
-                // The interface art of the later games is whole PNG, JPEG or BMP files, and Runaway 1
-                // and 2 keep their cursors in a keyed raster; only after those does the entry have to be
-                // a bare raster of the geometry the scan recorded.
-                DecodedImage? container =
-                    PngDecoder.IsPng(data) ? PngDecoder.Decode(data)
-                    : JpegDecoder.IsJpeg(data) ? JpegDecoder.Decode(data)
-                    : BmpDecoder.IsBmp(data) ? BmpDecoder.Decode(data)
-                    : CursorAtlasDecoder.IsAtlas(data) ? CursorAtlasDecoder.DecodeAtlas(data)
-                    : null;
-                if (container is not null)
+                if (PngDecoder.IsPng(data) && PngDecoder.Decode(data) is not null)
                 {
-                    PngWriter.Write(container, path);
+                    File.WriteAllBytes(path, data);
                     return BatchExportResult.Exported;
                 }
-
-                if (indexed)
+                if (AssetDecoder.DecodeBackground(file, vfs) is DecodedImageAsset bgImg)
                 {
-                    RasterInfo geometry = info is not null && (long)info.Width * info.Height == data.Length
-                        ? new RasterInfo(info.Width, info.Height, 0, false)
-                        : RasterDecoder.DetectIndexed(data) ?? throw new InvalidDataException("not an indexed raster");
-                    image = RasterDecoder.DecodeIndexed(data, geometry.Width, geometry.Height,
-                        vfs.ScenePaletteFor(file) ?? IndexedPalette.Grayscale);
+                    PngWriter.Write(bgImg.Image, path);
+                    return BatchExportResult.Exported;
                 }
-                else
-                {
-                    image = info is not null && info.Width * info.Height * 2 == data.Length
-                        ? RasterDecoder.Decode(data, info.Width, info.Height)
-                        : RasterDecoder.TryDecode(data, vfs.GameVersion)?.Image ?? throw new InvalidDataException("not a raster");
-                }
-                PngWriter.Write(image, path);
-                return BatchExportResult.Exported;
+                throw new InvalidDataException("not a background image");
             }
 
             case EntryKind.Mask:
             {
-                byte[] data = vfs.ReadBytes(file);
-                ImageInfo? info = file.Image;
-                int? sceneW = info?.Width;
-                int? sceneH = info?.Height;
-                if (sceneW is null)
+                if (AssetDecoder.DecodeMask(file, vfs) is DecodedImageAsset maskImg)
                 {
-                    var bg = vfs.SceneBackgroundFor(file);
-                    if (bg is not null)
-                    {
-                        sceneW = bg.Width;
-                        sceneH = bg.Height;
-                    }
+                    PngWriter.Write(maskImg.Image, path);
+                    return BatchExportResult.Exported;
                 }
-                DecodedImage image;
-                if (DdsDecoder.IsDds(data))
-                {
-                    image = DdsDecoder.Decode(data, colorSeed: file.EntryIndex);
-                }
-                else if (SparseMaskDecoder.Detect(data, sceneW, sceneH) is { } sm)
-                {
-                    int w = sceneW ?? sm.Width;
-                    int h = sceneH ?? sm.Height;
-                    image = SparseMaskDecoder.Decode(data, w, h, colorSeed: file.EntryIndex);
-                }
-                else if (SpanMaskDecoder.IsSpanMask(data))
-                {
-                    image = SpanMaskDecoder.Decode(data);
-                }
-                else
-                {
-                    image = info is not null
-                        ? RleMaskDecoder.Decode(data, info.Width, info.Height)
-                        : RleMaskDecoder.TryDecode(data, idMap: null, sceneW, sceneH)?.Image ?? throw new InvalidDataException("not an RLE mask");
-                }
-                PngWriter.Write(image, path);
-                return BatchExportResult.Exported;
+                throw new InvalidDataException("not a mask");
             }
 
             case EntryKind.Overlay:
             {
                 byte[] data = vfs.ReadBytes(file);
-                if (DdsDecoder.IsDds(data))
+                if (PngDecoder.IsPng(data) && PngDecoder.Decode(data) is not null)
                 {
-                    var ddsImg = DdsDecoder.Decode(data, colorSeed: file.EntryIndex);
-                    PngWriter.Write(ddsImg, path);
+                    File.WriteAllBytes(path, data);
                     return BatchExportResult.Exported;
                 }
-                if (PngDecoder.IsPng(data))
+                if (AssetDecoder.DecodeOverlay(file, vfs) is DecodedImageAsset ovImg)
                 {
-                    if (PngDecoder.Decode(data) is { } pngImg)
-                    {
-                        PngWriter.Write(pngImg, path);
-                        return BatchExportResult.Exported;
-                    }
-                    return BatchExportResult.Failed;
-                }
-                if (JpegDecoder.IsJpeg(data))
-                {
-                    if (JpegDecoder.Decode(data) is { } jpgImg)
-                    {
-                        PngWriter.Write(jpgImg, path);
-                        return BatchExportResult.Exported;
-                    }
-                    return BatchExportResult.Failed;
-                }
-                if (SpriteAsset.Parse(data, bytesPerPixel) is { } sprite1)
-                {
-                    sprite1.Palette = vfs.ScenePaletteFor(file);
-                    var frame = sprite1.DecodeFrame(0);
-                    if (frame.Image is not null)
-                        PngWriter.Write(frame.Image, path);
+                    PngWriter.Write(ovImg.Image, path);
                     return BatchExportResult.Exported;
                 }
-                (DecodedImage image, _) = OverlayDecoder.TryDecode(data, bytesPerPixel, vfs.ScenePaletteFor(file)) ?? throw new InvalidDataException("not an overlay");
-                PngWriter.Write(image, path);
-                return BatchExportResult.Exported;
+                return BatchExportResult.Failed;
             }
 
             case EntryKind.Animation:
             {
-                byte[] data = vfs.ReadBytes(file);
-                IAnimationAsset asset = (IAnimationAsset?)YesterdayImagePackage.Detect(data)
-                    ?? (IAnimationAsset?)SpriteAsset.Parse(data, bytesPerPixel)
-                    ?? throw new InvalidDataException("not a sprite animation or image package");
-                if (asset is SpriteAsset sa)
-                    sa.Palette = vfs.ScenePaletteFor(file);
-                ExportAnimation(asset, path, options.AnimationFps, options.AnimationFrames);
-                return BatchExportResult.Exported;
+                if (AssetDecoder.DecodeAnimation(file, vfs) is DecodedAnimationAsset anim)
+                {
+                    ExportAnimation(anim.Asset, path, options.AnimationFps, options.AnimationFrames);
+                    return BatchExportResult.Exported;
+                }
+                throw new InvalidDataException("not a sprite animation or image package");
             }
 
             case EntryKind.CharacterAnimation:
+            {
+                if (AssetDecoder.DecodeCharacterAnimation(file, vfs) is DecodedAnimationAsset charAnim)
+                {
+                    ExportAnimation(charAnim.Asset, path, options.AnimationFps, options.AnimationFrames);
+                    return BatchExportResult.Exported;
+                }
+                throw new InvalidDataException("not a character animation");
+            }
+
             case EntryKind.ActorAnimation:
             {
-                int bpp = vfs.GameVersion == GameVersion.Runaway1 ? 1 : 2;
-                CharacterSpriteAsset asset;
-                if (file.Kind == EntryKind.ActorAnimation && file.ArchivePath is not null && ActorArchive.FromDataSlot(file.EntryIndex) is { } animation)
+                if (AssetDecoder.DecodeActorAnimation(file, vfs) is DecodedAnimationAsset actorAnim)
                 {
-                    byte[]? table = ActorArchive.ReadFrameTable(file.ArchivePath, animation);
-                    if (table is null) throw new InvalidDataException("no actor frame table");
-                    asset = CharacterSpriteAsset.Parse(table, animation.FrameCount, vfs.ReadBytes(file), animation.Geometry, bpp) ?? throw new InvalidDataException("not an actor animation");
+                    ExportAnimation(actorAnim.Asset, path, options.AnimationFps, options.AnimationFrames);
+                    return BatchExportResult.Exported;
                 }
-                else
-                {
-                    asset = CharacterSpriteAsset.Parse(vfs.ReadBytes(file), bpp) ?? throw new InvalidDataException("not a character animation");
-                }
-                if (bpp == 1)
-                    asset.Palette = vfs.CharacterPaletteFor(file);
-                ExportAnimation(asset, path, options.AnimationFps, options.AnimationFrames);
-                return BatchExportResult.Exported;
+                throw new InvalidDataException("not an actor animation");
             }
 
             case EntryKind.Music:
@@ -318,91 +254,40 @@ public static class BatchExporter
 
 
             case EntryKind.Font:
-            {
-                byte[] data = vfs.ReadBytes(file);
-                int recordSize = FontDecoder.RecordSizeFor(vfs.GameVersion);
-                // Glyph table entries are small; export as text.
-                if (data.Length % recordSize == 0 && data.Length <= 10_000)
+                switch (AssetDecoder.DecodeFont(file, vfs))
                 {
-                    var glyphs = FontDecoder.ReadGlyphTable(data, recordSize);
-                    var sb = new System.Text.StringBuilder();
-                    for (int i = 0; i < glyphs.Length; i++)
-                    {
-                        var g = glyphs[i];
-                        sb.AppendLine($"[{i}] offset={g.Offset} top={g.Top} height={g.Height} width={g.Width}");
-                    }
-                    string txtPath = Path.ChangeExtension(path, ".txt");
-                    File.WriteAllText(txtPath, sb.ToString());
-                    return BatchExportResult.Exported;
+                    case DecodedImageAsset fontImg:
+                        PngWriter.Write(fontImg.Image, path);
+                        return BatchExportResult.Exported;
+                    case DecodedTextAsset fontTxt:
+                        File.WriteAllText(Path.ChangeExtension(path, ".txt"), fontTxt.Text);
+                        return BatchExportResult.Exported;
+                    default:
+                        return BatchExportResult.Failed;
                 }
-                // Bitmap entry: find the table in the sibling slot.
-                FsNode? tableNode = file.Parent?.Children.FirstOrDefault(c => c.EntryIndex == file.EntryIndex + 1 && c.Kind == EntryKind.Font);
-                if (tableNode is null)
-                    return BatchExportResult.Failed;
-                byte[] tableData = vfs.ReadBytes(tableNode);
-                if (!FontDecoder.IsGlyphTable(tableData, data.Length, recordSize))
-                    return BatchExportResult.Failed;
-                var glyphRecords = FontDecoder.ReadGlyphTable(tableData, recordSize);
-                PngWriter.Write(FontDecoder.Decode(data, glyphRecords), path);
-                return BatchExportResult.Exported;
-            }
 
             case EntryKind.Savegame:
-            {
-                byte[] data = vfs.ReadBytes(file);
-                if (data.Length >= SavegameArchive.ThumbnailBytes)
+                if (AssetDecoder.DecodeSavegame(file, vfs) is DecodedImageAsset saveImg)
                 {
-                    DecodedImage thumb = SavegameArchive.DecodeThumbnail(data);
-                    PngWriter.Write(thumb, path);
+                    PngWriter.Write(saveImg.Image, path);
                     return BatchExportResult.Exported;
                 }
                 return BatchExportResult.Failed;
-            }
 
             case EntryKind.SceneTable:
             {
                 byte[] data = vfs.ReadBytes(file);
-                var sb = new System.Text.StringBuilder();
-                sb.AppendLine($"Scene Table Entry: {file.Name}");
-                if (file.Image is { } img)
-                    sb.AppendLine($"Scene Geometry: {img.Width}×{img.Height} px");
-
-                int width = data.Length >= 2 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data) : 0;
-                int height = data.Length >= 4 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[2..]) : 0;
-                sb.AppendLine($"Dimensions: {width}×{height} px");
-                sb.AppendLine($"Record Size: {data.Length} bytes");
-
-                var cameraPoints = new List<(float X, float Y)>();
-                for (int p = 20; p + 8 <= data.Length && p < 120; p += 8)
-                {
-                    float x = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(p));
-                    float y = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(p + 4));
-                    if (float.IsFinite(x) && float.IsFinite(y) && x >= 0 && x <= 4000 && y >= 0 && y <= 3000)
-                        cameraPoints.Add((x, y));
-                }
-                if (cameraPoints.Count > 0)
-                {
-                    sb.AppendLine($"\nCamera / Viewpoint Coordinates ({cameraPoints.Count}):");
-                    for (int i = 0; i < cameraPoints.Count; i++)
-                        sb.AppendLine($"  Point {i + 1}: ({cameraPoints[i].X:F1}, {cameraPoints[i].Y:F1})");
-                }
-
-                File.WriteAllText(path, sb.ToString());
+                File.WriteAllText(path, AssetDecoder.FormatSceneTableSummary(file, data));
                 return BatchExportResult.Exported;
             }
 
             default:
-                if (indexed && file.Size is >= IndexedPalette.MinBlockBytes and <= IndexedPalette.FullBlockBytes && file.Size % IndexedPalette.BytesPerColor == 0)
+                if (indexed && AssetDecoder.IsPaletteSized(file.Size))
                 {
                     byte[] data = vfs.ReadBytes(file);
                     if (IndexedPalette.TryParse(data) is { } pal)
                     {
-                        IndexedPalette? assembled = vfs.ScenePaletteFor(file);
-                        if (assembled is null && pal.DefinedCount < IndexedPalette.Colors)
-                        {
-                            if (vfs.SharedPalette(IndexedPalette.Colors - pal.DefinedCount) is { } tail)
-                                assembled = pal.WithTail(tail);
-                        }
+                        IndexedPalette? assembled = AssetDecoder.ResolveAssembledPalette(file, vfs, pal);
                         DecodedImage img = PaletteDecoder.RenderGrid(assembled ?? pal, definedCount: (assembled ?? pal).DefinedCount);
                         PngWriter.Write(img, path);
                         return BatchExportResult.Exported;
@@ -410,15 +295,10 @@ public static class BatchExporter
                 }
                 if (file.ArchivePath is not null
                     && ActorArchive.IsActorArchive(Path.GetFileName(file.ArchivePath), vfs.GameVersion)
-                    && ActorArchive.FromDataSlot(file.EntryIndex) is { } actorAnim)
+                    && ActorArchive.FromDataSlot(file.EntryIndex) is not null
+                    && AssetDecoder.DecodeActorAnimation(file, vfs) is DecodedAnimationAsset actorAnim2)
                 {
-                    byte[]? table = ActorArchive.ReadFrameTable(file.ArchivePath, actorAnim);
-                    if (table is null) return BatchExportResult.Failed;
-                    CharacterSpriteAsset? asset = CharacterSpriteAsset.Parse(
-                        table, actorAnim.FrameCount, vfs.ReadBytes(file), actorAnim.Geometry, 1);
-                    if (asset is null) return BatchExportResult.Failed;
-                    asset.Palette = vfs.CharacterPaletteFor(file);
-                    ExportAnimation(asset, path, options.AnimationFps, options.AnimationFrames);
+                    ExportAnimation(actorAnim2.Asset, path, options.AnimationFps, options.AnimationFrames);
                     return BatchExportResult.Exported;
                 }
                 return BatchExportResult.SkippedUnsupported;

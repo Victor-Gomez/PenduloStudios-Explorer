@@ -59,6 +59,10 @@ public partial class MainWindow : Window
     private double _animSpeedMultiplier = 1.0;
     private CancellationTokenSource? _dialoguePlayCts;
     private bool _isPlayingDialogueSequence;
+    private CancellationTokenSource? _scanCts;
+    private CancellationTokenSource? _filterCts;
+    private string? _activeSoundTempPath;
+    private string? _activeVideoTempPath;
 
     // Incremented on every new selection; async loads compare their captured value against this and
     // drop stale results (the user clicked away while the load was in flight).
@@ -586,6 +590,12 @@ public partial class MainWindow : Window
 
     private async Task InitVfsAsync(string baseDir)
     {
+        _scanCts?.Cancel();
+        _scanCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _scanCts = cts;
+        CancellationToken ct = cts.Token;
+
         ScanProgressBar.IsVisible = true;
         ScanProgressBar.IsIndeterminate = true;
         SetStatus($"Scanning \"{baseDir}\"...");
@@ -598,9 +608,17 @@ public partial class MainWindow : Window
             ScanCache cache = _settings.UseScanCache ? ScanCache.Load() : ScanCache.Ephemeral();
             VirtualFileSystem vfs = await Task.Run(() => VirtualFileSystem.Init(
                 baseDir,
-                text => Dispatcher.UIThread.Post(() => SetStatus(text)),
+                text => Dispatcher.UIThread.Post(() =>
+                {
+                    if (!ct.IsCancellationRequested)
+                        SetStatus(text);
+                }),
                 cache,
-                language: _settings.Language));
+                language: _settings.Language,
+                cancellationToken: ct), ct);
+
+            if (ct.IsCancellationRequested)
+                return;
 
             _vfs = vfs;
             var rootVm = new FsNodeViewModel(vfs.Root, vfs) { IsExpanded = true };
@@ -614,14 +632,22 @@ public partial class MainWindow : Window
             {
                 Dispatcher.UIThread.Post(() =>
                 {
+                    if (ct.IsCancellationRequested || !ReferenceEquals(_vfs, vfs))
+                        return;
                     FsNode? target = vfs.FindNode(vfs.Root, savedPath);
                     if (target is not null)
                         TryRestoreTreeSelection(rootVm, target);
                 }, DispatcherPriority.Background);
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer folder/game selection.
+        }
         catch (Exception ex)
         {
+            if (ct.IsCancellationRequested)
+                return;
             Log.Exception($"InitVfs {baseDir}", ex);
             await Dialogs.ShowMessageBox(this,
                 $"Could not load a Runaway install from:\n{baseDir}\n\n{ex.Message}",
@@ -630,8 +656,11 @@ public partial class MainWindow : Window
         }
         finally
         {
-            ScanProgressBar.IsVisible = false;
-            ScanProgressBar.IsIndeterminate = false;
+            if (ReferenceEquals(_scanCts, cts))
+            {
+                ScanProgressBar.IsVisible = false;
+                ScanProgressBar.IsIndeterminate = false;
+            }
         }
     }
 
@@ -717,6 +746,12 @@ public partial class MainWindow : Window
         if (_vfs is null)
             return;
 
+        _filterCts?.Cancel();
+        _filterCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _filterCts = cts;
+        CancellationToken ct = cts.Token;
+
         VirtualFileSystem vfs = _vfs;
         var typeFilter = TypeFilterCombo.SelectedItem as ResourceTypeFilter ?? ResourceTypeFilter.All;
         string searchText = (SearchBox.Text ?? string.Empty).Trim();
@@ -733,44 +768,26 @@ public partial class MainWindow : Window
 
         SetStatus("Filtering...");
 
-        bool Matches(FsNode node) =>
-            typeFilter.Matches(node) &&
-            (searchText.Length == 0 || MatchesSearch(node, searchText));
+        string[] tokens = searchText.Length == 0
+            ? []
+            : searchText.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        // Multi-token search: every token must match the node, its subtitle, or one of its ancestors.
-        static bool MatchesSearch(FsNode node, string text)
+        FsNodeViewModel? filteredRoot;
+        try
         {
-            string[] tokens = text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (tokens.Length == 0) return true;
-
-            foreach (string token in tokens)
-            {
-                bool matchedToken = false;
-                if (node.DisplayName.Contains(token, StringComparison.OrdinalIgnoreCase) ||
-                    node.Name.Contains(token, StringComparison.OrdinalIgnoreCase) ||
-                    (node.Subtitle is not null && node.Subtitle.Contains(token, StringComparison.OrdinalIgnoreCase)))
-                {
-                    matchedToken = true;
-                }
-                else
-                {
-                    for (FsNode? n = node.Parent; n is not null && n.Parent is not null; n = n.Parent)
-                    {
-                        if (n.DisplayName.Contains(token, StringComparison.OrdinalIgnoreCase) ||
-                            n.Name.Contains(token, StringComparison.OrdinalIgnoreCase))
-                        {
-                            matchedToken = true;
-                            break;
-                        }
-                    }
-                }
-                if (!matchedToken)
-                    return false;
-            }
-            return true;
+            filteredRoot = await Task.Run(() =>
+                tokens.Length == 0
+                    ? FsNodeViewModel.BuildFiltered(vfs.Root, vfs, typeFilter.Matches, ct)
+                    : FsNodeViewModel.BuildFilteredByTokens(vfs.Root, vfs, typeFilter.Matches, tokens, ct),
+                ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
         }
 
-        FsNodeViewModel? filteredRoot = await Task.Run(() => FsNodeViewModel.BuildFiltered(vfs.Root, vfs, Matches));
+        if (ct.IsCancellationRequested || !ReferenceEquals(_vfs, vfs))
+            return;
 
         if (filteredRoot is not null)
             filteredRoot.IsExpanded = true;
@@ -1954,6 +1971,8 @@ public partial class MainWindow : Window
         AnimBackground.Source = null;
 
         _sceneTimer.Stop();
+        foreach (SceneOverlayItem old in SceneOverlayItems)
+            old.Dispose();
         SceneOverlayLayer.Children.Clear();
         SceneOverlayLayer.Opacity = 1.0;
         if (SceneOverlayOpacitySlider is not null)
@@ -2841,6 +2860,8 @@ public partial class MainWindow : Window
     {
         _sceneTimer.Stop();
         _sceneTick = 0;
+        foreach (SceneOverlayItem old in SceneOverlayItems)
+            old.Dispose();
         SceneOverlayLayer.Children.Clear();
         if (scene.Composition is not { } composition || composition.Layers.Count == 0)
         {
@@ -2895,6 +2916,8 @@ public partial class MainWindow : Window
 
     private void SceneTimer_Tick(object? sender, EventArgs e)
     {
+        if (WindowState == WindowState.Minimized)
+            return;
         _sceneTick++;
         foreach (SceneOverlayItem item in SceneOverlayItems)
             if (item.IsAnimated)
@@ -3349,7 +3372,7 @@ public partial class MainWindow : Window
 
     private void AnimTimer_Tick(object? sender, EventArgs e)
     {
-        if (_animAsset is null || !_animPlaying)
+        if (_animAsset is null || !_animPlaying || WindowState == WindowState.Minimized)
             return;
 
         int next = _animFrameIndex + 1;
@@ -3647,6 +3670,7 @@ public partial class MainWindow : Window
         SoundCurrentTimeText.Text = "0:00";
         SoundTotalTimeText.Text = VirtualFileSystem.FormatDuration(sound.DurationSeconds);
         SetPlayPauseIcon(playing: false);
+        _activeSoundTempPath = sound.TempFilePath;
         _mediaPlayer.Open(sound.TempFilePath);
 
         _cachedWaveformPeaks = null;
@@ -3712,8 +3736,12 @@ public partial class MainWindow : Window
     private void StopSound()
     {
         _positionTimer.Stop();
+        string? oldTemp = _activeSoundTempPath;
+        _activeSoundTempPath = null;
         if (_mediaPlayerBacking is not null)
-            _mediaPlayerBacking.CloseAsync();
+            _mediaPlayerBacking.CloseAsync(oldTemp is not null ? () => _tempFiles.Release(oldTemp) : null);
+        else if (oldTemp is not null)
+            _tempFiles.Release(oldTemp);
         WaveformImage.Source = null;
     }
 
@@ -3921,6 +3949,7 @@ public partial class MainWindow : Window
         VideoCurrentTimeText.Text = "0:00";
         VideoTotalTimeText.Text = "--:--";
 
+        _activeVideoTempPath = video.TempFilePath;
         _videoPlayer.Open(video.TempFilePath);
         if (_settings.AutoPlayVideo)
         {
@@ -4051,7 +4080,12 @@ public partial class MainWindow : Window
         _videoIsPlaying = false;
         _videoPositionTimer.Stop();
         _currentVideo = null;
-        _videoPlayerBacking?.CloseAsync();
+        string? oldTemp = _activeVideoTempPath;
+        _activeVideoTempPath = null;
+        if (_videoPlayerBacking is not null)
+            _videoPlayerBacking.CloseAsync(oldTemp is not null ? () => _tempFiles.Release(oldTemp) : null);
+        else if (oldTemp is not null)
+            _tempFiles.Release(oldTemp);
     }
 
     private void VideoPlayPauseButton_Click(object? sender, RoutedEventArgs e)

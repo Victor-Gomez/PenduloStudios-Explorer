@@ -265,7 +265,6 @@ public sealed class VirtualFileSystem
             }
             AccumulateSceneEntries(node, summary);
         }
-        cache.Save();
         summary.FromCache = anyFromCache;
 
         Dictionary<int, string>? transcripts = null;
@@ -501,6 +500,7 @@ public sealed class VirtualFileSystem
         // Empty categories only add noise.
         root.Children.RemoveAll(c => c.Children.Count == 0);
 
+        cache.Save();
         vfs.Summary = summary;
         return vfs;
     }

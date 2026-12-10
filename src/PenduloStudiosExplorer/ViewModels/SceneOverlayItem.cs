@@ -13,16 +13,20 @@ namespace PenduloStudiosExplorer.ViewModels;
 /// <see cref="Avalonia.Controls.Image"/> its layer is drawn with on the scene canvas, and moves it to the
 /// right frame and position as the scene clock advances.
 /// </summary>
-public sealed class SceneOverlayItem : INotifyPropertyChanged
+public sealed class SceneOverlayItem : INotifyPropertyChanged, IDisposable
 {
+    private const int MaxCachedBitmaps = 32;
     private bool _isChecked = true;
     private readonly Bitmap?[] _bitmaps;
+    private readonly Queue<int>? _lruOrder;
     private int _shownFrame = -1;
 
     public SceneOverlayItem(SceneLayer layer)
     {
         Layer = layer;
         _bitmaps = new Bitmap?[layer.FrameCount];
+        if (layer.FrameCount > MaxCachedBitmaps)
+            _lruOrder = new Queue<int>(MaxCachedBitmaps + 1);
         _isChecked = layer.VisibleByDefault;
     }
 
@@ -54,7 +58,7 @@ public sealed class SceneOverlayItem : INotifyPropertyChanged
 
     /// <summary>
     /// Shows the layer's frame for <paramref name="tick"/> of the scene clock, or its still frame when
-    /// <paramref name="tick"/> is <see langword="null"/>. Bitmaps are converted once per frame and kept.
+    /// <paramref name="tick"/> is <see langword="null"/>. Keeps up to 32 bitmaps cached per layer.
     /// </summary>
     public void ShowFrame(int? tick)
     {
@@ -73,9 +77,41 @@ public sealed class SceneOverlayItem : INotifyPropertyChanged
             CanvasImage.Source = null;
             return;
         }
-        CanvasImage.Source = _bitmaps[index] ??= BitmapConverter.ToBitmap(frame.Image);
+
+        if (_bitmaps[index] is not { } bmp)
+        {
+            bmp = BitmapConverter.ToBitmap(frame.Image);
+            _bitmaps[index] = bmp;
+            if (_lruOrder is not null)
+            {
+                _lruOrder.Enqueue(index);
+                while (_lruOrder.Count > MaxCachedBitmaps)
+                {
+                    int evict = _lruOrder.Dequeue();
+                    if (evict != index && _bitmaps[evict] is { } old)
+                    {
+                        _bitmaps[evict] = null;
+                        old.Dispose();
+                    }
+                }
+            }
+        }
+
+        CanvasImage.Source = bmp;
         Canvas.SetLeft(CanvasImage, frame.X);
         Canvas.SetTop(CanvasImage, frame.Y);
+    }
+
+    public void Dispose()
+    {
+        if (CanvasImage is not null)
+            CanvasImage.Source = null;
+        for (int i = 0; i < _bitmaps.Length; i++)
+        {
+            _bitmaps[i]?.Dispose();
+            _bitmaps[i] = null;
+        }
+        _lruOrder?.Clear();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

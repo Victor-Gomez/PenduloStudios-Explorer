@@ -1,4 +1,5 @@
-﻿using Avalonia.Threading;
+﻿using System.Threading.Channels;
+using Avalonia.Threading;
 using LibVLCSharp.Shared;
 
 namespace PenduloStudiosExplorer.Services;
@@ -11,17 +12,28 @@ namespace PenduloStudiosExplorer.Services;
 /// to a <c>LibVLCSharp.Avalonia.VideoView</c>.
 /// </summary>
 /// <remarks>
-/// LibVLC's native events fire on its own callback threads, not the UI thread -- unlike WPF's
-/// MediaPlayer/MediaElement, whose events already arrive on the dispatcher. <see cref="MediaOpened"/> and
-/// <see cref="MediaEnded"/> are re-posted onto <see cref="Dispatcher.UIThread"/> here so callers can touch
-/// UI state directly, matching the WPF behavior callers were written against.
+/// <para>
+/// LibVLC's native events fire on its own callback threads, not the UI thread. <see cref="MediaOpened"/>
+/// and <see cref="MediaEnded"/> are re-posted onto <see cref="Dispatcher.UIThread"/> here so callers can
+/// touch UI state directly.
+/// </para>
+/// <para>
+/// State-mutating commands (<see cref="Open"/>, <see cref="Play"/>, <see cref="Pause"/>, <see cref="Stop"/>,
+/// <see cref="Close"/>, <see cref="CloseAsync"/>) are serialized through a single-consumer channel so
+/// non-blocking <see cref="CloseAsync"/> calls can never race with a subsequent <see cref="Open"/> or
+/// <see cref="Play"/>.
+/// </para>
 /// </remarks>
 public sealed class LibVlcMediaPlayer : IDisposable
 {
+    private readonly Channel<Action> _commands = Channel.CreateUnbounded<Action>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly Task _worker;
+    private volatile bool _disposed;
+
     public MediaPlayer NativePlayer { get; }
 
-    /// <summary>Fires once the media's duration becomes known -- the closest LibVLC analog of WPF
-    /// MediaPlayer's <c>MediaOpened</c>, which callers typically use to read <see cref="Duration"/>.</summary>
+    /// <summary>Fires once the media's duration becomes known.</summary>
     public event EventHandler? MediaOpened;
 
     /// <summary>Fires when playback reaches the end of the media.</summary>
@@ -32,42 +44,80 @@ public sealed class LibVlcMediaPlayer : IDisposable
         NativePlayer = new MediaPlayer(LibVlcRuntime.Shared);
         NativePlayer.LengthChanged += (_, _) => Dispatcher.UIThread.Post(() => MediaOpened?.Invoke(this, EventArgs.Empty));
         NativePlayer.EndReached += (_, _) => Dispatcher.UIThread.Post(() => MediaEnded?.Invoke(this, EventArgs.Empty));
+        _worker = Task.Run(ProcessCommandsAsync);
     }
 
-    /// <summary>Attaches <paramref name="path"/> as the current media without starting playback (mirrors
-    /// WPF MediaPlayer's <c>Open</c>).</summary>
-    public void Open(string path)
+    private async Task ProcessCommandsAsync()
+    {
+        await foreach (Action cmd in _commands.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            if (_disposed)
+                break;
+            try { cmd(); }
+            catch { /* Native LibVLC teardown/state errors must not crash the worker */ }
+        }
+    }
+
+    private void Enqueue(Action action)
+    {
+        if (!_disposed)
+            _commands.Writer.TryWrite(action);
+    }
+
+    /// <summary>Attaches <paramref name="path"/> as the current media without starting playback.</summary>
+    public void Open(string path) => Enqueue(() =>
     {
         using var media = new Media(LibVlcRuntime.Shared, path);
         NativePlayer.Media = media;
-    }
+    });
 
-    public void Play() => NativePlayer.Play();
+    public void Play() => Enqueue(() => NativePlayer.Play());
 
-    public void Pause() => NativePlayer.Pause();
+    public void Pause() => Enqueue(() => NativePlayer.Pause());
 
-    public void Stop() => NativePlayer.Stop();
+    public void Stop() => Enqueue(() => NativePlayer.Stop());
 
-    /// <summary>Detaches the current media (mirrors WPF MediaPlayer/MediaElement's <c>Close</c>).</summary>
+    /// <summary>Detaches the current media synchronously on the caller's thread.</summary>
     public void Close()
     {
-        NativePlayer.Stop();
-        NativePlayer.Media = null;
+        var done = new ManualResetEventSlim(false);
+        Enqueue(() =>
+        {
+            try
+            {
+                NativePlayer.Stop();
+                NativePlayer.Media = null;
+            }
+            finally
+            {
+                done.Set();
+            }
+        });
+        if (!_disposed)
+            done.Wait(TimeSpan.FromSeconds(5));
+        done.Dispose();
     }
 
     /// <summary>
-    /// Fire-and-forget variant of <see cref="Close"/> that runs off the UI thread. <c>NativePlayer.Stop</c>
-    /// is synchronous and, when a track is actively playing, can block for tens to hundreds of ms while
-    /// LibVLC tears down its decoder/output -- long enough to visibly stall a tree click. Returns as soon
-    /// as the background task is queued; LibVLC's own APIs are thread-safe, so subsequent calls (Open on a
-    /// new track) can happen immediately without racing.
+    /// Enqueues a non-blocking close on the serialized command worker, optionally invoking
+    /// <paramref name="onClosed"/> once LibVLC has detached the media.
     /// </summary>
-    public void CloseAsync() => Task.Run(Close);
+    public void CloseAsync(Action? onClosed = null) => Enqueue(() =>
+    {
+        try
+        {
+            NativePlayer.Stop();
+            NativePlayer.Media = null;
+        }
+        finally
+        {
+            onClosed?.Invoke();
+        }
+    });
 
     public bool HasDurationTimeSpan => NativePlayer.Length >= 0;
 
-    /// <summary>Media duration, or <see langword="null"/> if not yet known (mirrors WPF's
-    /// <c>NaturalDuration.HasTimeSpan</c> / <c>NaturalDuration.TimeSpan</c> pair).</summary>
+    /// <summary>Media duration, or <see langword="null"/> if not yet known.</summary>
     public TimeSpan? Duration => NativePlayer.Length >= 0 ? TimeSpan.FromMilliseconds(NativePlayer.Length) : null;
 
     public TimeSpan Position
@@ -92,6 +142,11 @@ public sealed class LibVlcMediaPlayer : IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _commands.Writer.TryComplete();
+        try { _worker.Wait(TimeSpan.FromSeconds(2)); } catch { }
         NativePlayer.Dispose();
     }
 }
