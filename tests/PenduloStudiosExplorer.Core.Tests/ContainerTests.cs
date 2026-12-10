@@ -1,6 +1,7 @@
 ﻿using System.Buffers.Binary;
 using System.Text;
 using PenduloStudiosExplorer.Core.FileSystem;
+using PenduloStudiosExplorer.Core.Formats;
 using Xunit;
 
 namespace PenduloStudiosExplorer.Core.Tests;
@@ -793,10 +794,132 @@ public class GameDetectorTests
             Directory.CreateDirectory(yDir);
             File.WriteAllBytes(Path.Combine(yDir, "Yesterday.exe"), [1, 2, 3]);
             Assert.Equal(GameVersion.Yesterday, GameDetector.TryDetect(yDir));
+
+            // Un-installed Runaway 1 CD/DVD InstallShield layout
+            string cdDir = Path.Combine(tempDir, "R1CD");
+            Directory.CreateDirectory(cdDir);
+            File.WriteAllBytes(Path.Combine(cdDir, "data2.ps"), [1, 2, 3]);
+            Assert.Equal(GameVersion.Runaway1, GameDetector.TryDetect(cdDir));
         }
         finally
         {
             Directory.Delete(tempDir, recursive: true);
         }
+    }
+}
+
+public class CdAviAndVideoHeaderTests
+{
+    private static byte[] BuildSyntheticAviHeader(int width, int height, int frames, string codec)
+    {
+        var hdr = new byte[1024];
+        "RIFF"u8.CopyTo(hdr.AsSpan(0));
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(4), 4096);
+        "AVI "u8.CopyTo(hdr.AsSpan(8));
+        "LIST"u8.CopyTo(hdr.AsSpan(12));
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(16), 200);
+        "hdrl"u8.CopyTo(hdr.AsSpan(20));
+        "avih"u8.CopyTo(hdr.AsSpan(24));
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(28), 56);
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(32), 66667); // ~15 fps
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(32 + 16), (uint)frames);
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(32 + 32), (uint)width);
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(32 + 36), (uint)height);
+        "LIST"u8.CopyTo(hdr.AsSpan(88));
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(92), 68);
+        "strl"u8.CopyTo(hdr.AsSpan(96));
+        "strh"u8.CopyTo(hdr.AsSpan(100));
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(104), 56);
+        "vids"u8.CopyTo(hdr.AsSpan(108));
+        System.Text.Encoding.ASCII.GetBytes(codec.PadRight(4)[..4]).CopyTo(hdr.AsSpan(112));
+        return hdr;
+    }
+
+    [Fact]
+    public void CdAviKeyfile_RestoresHeaderByStubSubtraction()
+    {
+        byte[] original = BuildSyntheticAviHeader(640, 360, 120, "MP43");
+        var stub = new byte[1024];
+        for (int i = 0; i < stub.Length; i++)
+            stub[i] = (byte)((i * 37 + 11) & 0xFF);
+
+        // Keyfile record: [0..1023] = (original + stub) & 0xFF, [1024..2047] = stub
+        var keyfileBytes = new byte[2048];
+        for (int i = 0; i < 1024; i++)
+        {
+            keyfileBytes[i] = (byte)((original[i] + stub[i]) & 0xFF);
+            keyfileBytes[1024 + i] = stub[i];
+        }
+
+        VideoKeyfile? keyfile = VideoKeyfile.Parse(keyfileBytes);
+        Assert.NotNull(keyfile);
+        Assert.True(keyfile.IsCdAvi);
+        Assert.Equal(1, keyfile.Count);
+        Assert.Equal(original, keyfile.HeaderForStub(stub));
+
+        string tempVideo = Path.GetTempFileName();
+        try
+        {
+            byte[] payload = [10, 20, 30, 40, 50];
+            using (var fs = File.Create(tempVideo))
+            {
+                fs.Write(stub);
+                fs.Write(payload);
+            }
+
+            Assert.True(keyfile.CanRestore(tempVideo));
+            using var restored = new MemoryStream();
+            Assert.True(keyfile.Restore(tempVideo, restored));
+            byte[] all = restored.ToArray();
+            Assert.Equal(original, all[..1024]);
+            Assert.Equal(payload, all[1024..]);
+        }
+        finally
+        {
+            File.Delete(tempVideo);
+        }
+    }
+
+    [Fact]
+    public void AviVideo_ParsesDimensionsAndCodec()
+    {
+        byte[] hdr = BuildSyntheticAviHeader(320, 240, 45, "TM2A");
+        AviVideoInfo? info = AviVideo.TryParse(hdr);
+        Assert.NotNull(info);
+        Assert.Equal(320, info.Value.Width);
+        Assert.Equal(240, info.Value.Height);
+        Assert.Equal(45, info.Value.TotalFrames);
+        Assert.Equal("TM2A", info.Value.VideoCodec);
+    }
+
+    [Fact]
+    public void BinkVideo_DetectsSingleKeyframePortraitClip()
+    {
+        var bik = new byte[1024];
+        "BIKi"u8.CopyTo(bik.AsSpan(0));
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(8), 4);   // 4 frames
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(20), 200); // width
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(24), 240); // height
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(28), 15);
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(32), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(40), 0);   // 0 audio tracks
+
+        // Frame table at offset 44: only frame 0 has keyframe bit (bit 0) set
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(44), 100u | 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(48), 200u);
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(52), 300u);
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(56), 400u);
+
+        BinkVideoInfo? single = BinkVideo.TryParse(bik);
+        Assert.NotNull(single);
+        Assert.True(single.Value.IsSingleKeyframe);
+        Assert.Equal(1, single.Value.KeyframeCount);
+
+        // Set keyframe bit on frame 2 -> no longer single-keyframe
+        BinaryPrimitives.WriteUInt32LittleEndian(bik.AsSpan(52), 300u | 1u);
+        BinkVideoInfo? multi = BinkVideo.TryParse(bik);
+        Assert.NotNull(multi);
+        Assert.False(multi.Value.IsSingleKeyframe);
+        Assert.Equal(2, multi.Value.KeyframeCount);
     }
 }

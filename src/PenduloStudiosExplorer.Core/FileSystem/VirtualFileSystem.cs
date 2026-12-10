@@ -159,7 +159,15 @@ public sealed class VirtualFileSystem
             // Monsters subfolder of the CD/install root or directly in the folder the user picked.
             resourceDir = FindDir(baseDir, "Monsters") ?? baseDir;
         }
-        if (resourceDir is null)
+
+        string? installShieldData2 = FindFile(baseDir, "data2.ps");
+        string? installShieldHdr = FindFile(baseDir, "data1.hdr");
+        string? installShieldCab = FindFile(baseDir, "data1.cab");
+        bool isInstallShieldDisc = resourceDir is null
+            && gameVersion == GameVersion.Runaway1
+            && (installShieldData2 is not null || installShieldHdr is not null);
+
+        if (resourceDir is null && !isInstallShieldDisc)
             throw new DirectoryNotFoundException($"No 'Resource' folder under {baseDir}. Pick the game's install folder (the one containing Runaway.exe or RunawayTDOTT.exe).");
         cache ??= ScanCache.Ephemeral();
         string activeLanguage = language ?? SceneCatalog.DefaultLanguage;
@@ -186,9 +194,11 @@ public sealed class VirtualFileSystem
             Language = activeLanguage
         };
 
-        string[] resourceFiles = gameVersion == GameVersion.HollywoodMonsters
-            ? Directory.GetFiles(resourceDir, "RESOURCE.*", SearchOption.TopDirectoryOnly)
-            : Directory.GetFiles(resourceDir, "*", SearchOption.AllDirectories);
+        string[] resourceFiles = resourceDir is null
+            ? []
+            : gameVersion == GameVersion.HollywoodMonsters
+                ? Directory.GetFiles(resourceDir, "RESOURCE.*", SearchOption.TopDirectoryOnly)
+                : Directory.GetFiles(resourceDir, "*", SearchOption.AllDirectories);
         Array.Sort(resourceFiles, StringComparer.OrdinalIgnoreCase);
 
         FsNode scenes = Folder(root, ScenesFolder);
@@ -429,6 +439,38 @@ public sealed class VirtualFileSystem
             else
             {
                 Attach(global, LooseFile(path));
+            }
+        }
+
+        if (isInstallShieldDisc)
+        {
+            if (installShieldData2 is not null)
+            {
+                progress?.Invoke("Reading data2.ps (RESOURCE.003)");
+                var (script, r1Transcripts) = BuildHollywoodScriptArchive(installShieldData2, gameVersion, activeLanguage);
+                if (script.Children.Count > 0)
+                {
+                    script.FriendlyName = $"{Path.GetFileName(installShieldData2)} (RESOURCE.003)";
+                    Attach(dialogue, script);
+                    summary.Phrases = script.Children.Sum(stage => stage.Children.Count);
+                    transcripts = r1Transcripts;
+                }
+                else
+                {
+                    Attach(global, LooseFile(installShieldData2));
+                }
+            }
+            if (installShieldHdr is not null)
+            {
+                FsNode hdrNode = LooseFile(installShieldHdr);
+                hdrNode.FriendlyName = $"{hdrNode.Name}  {FormatSize(hdrNode.Size)} (InstallShield cabinet header)";
+                Attach(global, hdrNode);
+            }
+            if (installShieldCab is not null)
+            {
+                FsNode cabNode = LooseFile(installShieldCab);
+                cabNode.FriendlyName = $"{cabNode.Name}  {FormatSize(cabNode.Size)} (InstallShield cabinet data)";
+                Attach(global, cabNode);
             }
         }
 
@@ -794,6 +836,7 @@ public sealed class VirtualFileSystem
                     ArchivePath = path,
                     Image = e.ToImageInfo(),
                     GameVersion = gameVersion,
+                    VideoExtension = e.Kind == EntryKind.Video ? ".avi" : null,
                 };
                 child.FriendlyName = SceneCatalog.FormatSceneEntryLabel(child, language, gameVersion);
                 Attach(node, child);
@@ -1376,8 +1419,8 @@ public sealed class VirtualFileSystem
         var overlaySlots = new System.Collections.Concurrent.ConcurrentDictionary<int, OverlayInfo>();
 
         // Runaway 2 and 3 keep the same fonts with a wider offset in each glyph record; the rest of the
-        // pairing rule is unchanged.
-        bool probeFonts = gameVersion is GameVersion.Runaway1 or GameVersion.Runaway2 or GameVersion.Runaway3;
+        // pairing rule is unchanged. Hollywood Monsters stores its font bitmap/table in RESOURCE.000 (slots 44/45).
+        bool probeFonts = gameVersion is GameVersion.Runaway1 or GameVersion.Runaway2 or GameVersion.Runaway3 or GameVersion.HollywoodMonsters;
         int fontRecordSize = FontDecoder.RecordSizeFor(gameVersion);
         bool probeCursors = gameVersion is GameVersion.Runaway1 or GameVersion.Runaway2;
         bool probeBmp = gameVersion == GameVersion.Runaway3;
@@ -2128,7 +2171,36 @@ public sealed class VirtualFileSystem
                 }
             }
 
-            bool restorable = isPlainBink || isSmk || keyfile?.HeaderFor(name) is not null;
+            byte[]? restoredHeader = null;
+            if (!isPlainBink && !isSmk && keyfile is not null)
+                restoredHeader = keyfile.HeaderForFile(path);
+
+            string? videoExt = isSmk ? ".smk" : null;
+            bool isSingleKeyframe = false;
+
+            if (keyfile is { IsCdAvi: true } && restoredHeader is not null)
+            {
+                videoExt = ".avi";
+                if (AviVideo.TryParse(restoredHeader) is { Width: > 0, Height: > 0 } avi)
+                    imgInfo = new ImageInfo { Width = avi.Width, Height = avi.Height, Frames = avi.TotalFrames };
+            }
+            else if (!isSmk)
+            {
+                byte[]? binkHeader = restoredHeader;
+                if (binkHeader is null && isPlainBink && fi.Length >= BinkVideo.MinHeaderSize)
+                {
+                    binkHeader = new byte[Math.Min(fi.Length, 4096)];
+                    using var fs = File.OpenRead(path);
+                    fs.ReadExactly(binkHeader);
+                }
+                if (binkHeader is not null && BinkVideo.TryParse(binkHeader) is { } bik)
+                {
+                    imgInfo = new ImageInfo { Width = bik.Width, Height = bik.Height, Frames = bik.FrameCount };
+                    isSingleKeyframe = bik.IsSingleKeyframe;
+                }
+            }
+
+            bool restorable = isPlainBink || isSmk || restoredHeader is not null;
 
             string? subTrack = null;
             string? subPreview = null;
@@ -2154,7 +2226,10 @@ public sealed class VirtualFileSystem
 
             string friendly;
             if (imgInfo is not null)
-                friendly = $"{name}  {FormatSize(fi.Length)}  ({imgInfo.Width}×{imgInfo.Height})";
+            {
+                string extra = isSingleKeyframe ? ", single keyframe" : "";
+                friendly = $"{name}  {FormatSize(fi.Length)}  ({imgInfo.Width}×{imgInfo.Height}{extra})";
+            }
             else if (subPreview is not null)
                 friendly = $"{name}  {FormatSize(fi.Length)}  \"{subPreview}\"";
             else
@@ -2170,6 +2245,8 @@ public sealed class VirtualFileSystem
                 ArchivePath = path,
                 Subtitle = subTrack,
                 Image = imgInfo,
+                VideoExtension = videoExt,
+                IsSingleKeyframeVideo = isSingleKeyframe,
             });
             if (restorable)
                 count++;
@@ -2241,6 +2318,14 @@ public sealed class VirtualFileSystem
             return null;
         return Directory.EnumerateDirectories(root)
             .FirstOrDefault(d => Path.GetFileName(d).Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string? FindFile(string root, string name)
+    {
+        if (!Directory.Exists(root))
+            return null;
+        return Directory.EnumerateFiles(root)
+            .FirstOrDefault(f => Path.GetFileName(f).Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -2592,12 +2677,19 @@ public sealed class VirtualFileSystem
         return tableBytes;
     }
 
-    /// <summary>Writes the restored Bink stream for a <see cref="EntryKind.Video"/> node.</summary>
+    /// <summary>Writes the restored video stream for a <see cref="EntryKind.Video"/> node.</summary>
     public bool RestoreVideo(FsNode node, Stream output)
     {
         ArgumentNullException.ThrowIfNull(node);
         if (node.Kind != EntryKind.Video || node.ArchivePath is null)
             return false;
+
+        if ((node.NodeType & FsNodeType.InArchive) != 0)
+        {
+            using Stream src = OpenFile(node);
+            src.CopyTo(output);
+            return true;
+        }
 
         if (GameVersion is GameVersion.Runaway3 or GameVersion.TheNextBigThing or GameVersion.Yesterday or GameVersion.HollywoodMonsters || Keyfile is null)
         {

@@ -198,6 +198,12 @@ public sealed class FsNode
     /// <summary>Dialogue transcript / subtitle line if available.</summary>
     public string? Subtitle { get; set; }
 
+    /// <summary>Target container extension for <see cref="EntryKind.Video"/> nodes (e.g. <c>".avi"</c>, <c>".smk"</c>, <c>".bik"</c>).</summary>
+    public string? VideoExtension { get; set; }
+
+    /// <summary>True for single-keyframe Bink portrait clips where random-access seeking must decode from frame 0.</summary>
+    public bool IsSingleKeyframeVideo { get; set; }
+
     /// <summary>
     /// For a <see cref="EntryKind.Dialogue"/> line, the voice-bank slot that records it, or -1 when the
     /// script names no recording for it. Only <em>Hollywood Monsters</em> stores this pairing; see

@@ -103,7 +103,9 @@ public sealed class GameDefinition
         [
             "Runaway.exe",
             "Resource/RESOURCE.001",
-            "RESOURCE.001"
+            "RESOURCE.001",
+            "data2.ps",
+            "data1.hdr"
         ]);
 
     public static readonly IReadOnlyList<GameDefinition> All = [HollywoodMonsters, Yesterday, TheNextBigThing, Runaway3, Runaway2, Runaway1];

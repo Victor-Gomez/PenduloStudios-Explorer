@@ -242,6 +242,21 @@ Restoring a video consists of reading the decrypted 1024-byte header and appendi
 restored_bik = decrypted_header[0..1024] + datav_file[1024..]
 ```
 
+#### CD release AVI keyfiles (`DATAVC00.001`)
+
+*Runaway 1* CD releases use AVI (MSMPEG4v3) cutscenes instead of Bink, paired with `DATAVC00.001`:
+- No 8-byte header or filename table; the file is a flat sequence of 2048-byte records.
+- `record[1024..2047]` matches the 1024-byte replacement stub at offset `0` of the target `DATAV*` file.
+- `record[0..1023]` stores byte-wise sums (`original + stub`), so the real `RIFF` AVI header is recovered via:
+
+```text
+original[i] = (record[i] - record[1024 + i]) & 0xFF
+```
+
+#### CD/DVD InstallShield layout (`data1.hdr` / `data2.ps`)
+
+On un-installed *Runaway 1* CD/DVD discs, `data2.ps` is byte-identical to `RESOURCE.003`, while the remaining `RESOURCE.*` archives are packed inside the InstallShield cabinet (`data1.hdr` / `data1.cab`).
+
 #### Hollywood Monsters Smacker cutscenes (`.SMK`)
 
 Unlike *Runaway 1*–*3*, which use XOR-obfuscated Bink headers stored in a keyfile catalog, *Hollywood Monsters* uses standard Smacker video files (`.SMK`, four-character signatures `SMK2` or `SMK4`) stored plainly in cutscene directories (`Video/`, `Movies/`, `Cinematics/`, `Smk/` or the game root). They do not require keyfile restoration. See [audio-video.md](audio-video.md) §4 for details on the 104-byte Smacker header layout, audio track bitmasks, and LibVLC playback.

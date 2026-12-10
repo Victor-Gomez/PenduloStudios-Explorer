@@ -1075,4 +1075,128 @@ public class HollywoodMonstersInterfaceTests
         secondPalette.ToBgra(12, expected, 0);
         Assert.Equal((expected[2], expected[1], expected[0], expected[3]), Pixel(two.Render(null, _ => true), 40, 50));
     }
+
+    [Fact]
+    public void DosObjectPalette_96Bytes_32Colors_ParsesAndRegistersInSharedPalette()
+    {
+        byte[] dosPalBytes = Palette(32, seed: 5);
+        IndexedPalette? pal = IndexedPalette.TryParse(dosPalBytes);
+        Assert.NotNull(pal);
+        Assert.Equal(32, pal.DefinedCount);
+
+        DecodedImage grid = PaletteDecoder.RenderGrid(pal, definedCount: 32);
+        Assert.Equal(512, grid.Width);
+        Assert.Equal(512, grid.Height);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        string monstersDir = Path.Combine(tempDir, "Monsters");
+        Directory.CreateDirectory(monstersDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(monstersDir, "Monsters.exe"), [1, 2, 3]);
+            var globals = new byte[]?[50];
+            globals[0] = new byte[10];
+            globals[49] = dosPalBytes;
+            File.WriteAllBytes(Path.Combine(monstersDir, "RESOURCE.000"), SyntheticArchives.HmGlobal(globals));
+
+            VirtualFileSystem vfs = VirtualFileSystem.Init(tempDir);
+            IndexedPalette? shared32 = vfs.SharedPalette(32);
+            Assert.NotNull(shared32);
+            Assert.Equal(32, shared32.DefinedCount);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GlobalArchive_DetectsAndDecodesHollywoodMonstersFontSlots()
+    {
+        // Two synthetic glyphs in slots 44 (bitmap) and 45 (5-byte descriptor table).
+        byte[] g0 = Enumerable.Repeat((byte)0x10, 4 * 5).ToArray();
+        byte[] g1 = Enumerable.Repeat((byte)0x00, 3 * 6).ToArray();
+        byte[] bitmap = [.. g0, .. g1];
+        var table = new byte[2 * FontDecoder.RecordSize];
+        // Glyph 0: offset 0, top 1, height 5, width 4
+        BinaryPrimitives.WriteUInt16LittleEndian(table.AsSpan(0), 0);
+        table[2] = 1; table[3] = 5; table[4] = 4;
+        // Glyph 1: offset 20, top 0, height 6, width 3
+        BinaryPrimitives.WriteUInt16LittleEndian(table.AsSpan(5), (ushort)g0.Length);
+        table[7] = 0; table[8] = 6; table[9] = 3;
+
+        string tempDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        string monstersDir = Path.Combine(tempDir, "Monsters");
+        Directory.CreateDirectory(monstersDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(monstersDir, "Monsters.exe"), [1, 2, 3]);
+            var globals = new byte[]?[46];
+            globals[0] = new byte[10];
+            globals[44] = bitmap;
+            globals[45] = table;
+            File.WriteAllBytes(Path.Combine(monstersDir, "RESOURCE.000"), SyntheticArchives.HmGlobal(globals));
+
+            VirtualFileSystem vfs = VirtualFileSystem.Init(tempDir);
+            FsNode globalRes = vfs.Root.Children
+                .Single(c => c.Name == VirtualFileSystem.GlobalFolder)
+                .Children.Single(c => c.Name == "RESOURCE.000");
+
+            FsNode fontBitmap = globalRes.Children.Single(c => c.EntryIndex == 44);
+            FsNode fontTable = globalRes.Children.Single(c => c.EntryIndex == 45);
+            Assert.Equal(EntryKind.Font, fontBitmap.Kind);
+            Assert.Equal(EntryKind.Font, fontTable.Kind);
+
+            DecodedAsset decoded = AssetDecoder.DecodeFont(fontBitmap, vfs);
+            var imgAsset = Assert.IsType<DecodedImageAsset>(decoded);
+            Assert.True(imgAsset.Image.Width > 0 && imgAsset.Image.Height > 0);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void MonstersExeCharMap_ExtractsFromKnownPeVa_AndRendersText()
+    {
+        // Build a minimal valid PE32 image with ImageBase 0x00400000 and a .rdata section covering VA 0x004fe60c.
+        const uint imageBase = 0x00400000u;
+        const uint rdataRva = 0x000FE000u;
+        const int rdataRawOffset = 0x200;
+        const int mapOffsetInExe = rdataRawOffset + (int)(0x004fe60cu - imageBase - rdataRva); // 0x200 + 0x60C = 0x80C
+
+        var exe = new byte[mapOffsetInExe + 256];
+        exe[0] = (byte)'M'; exe[1] = (byte)'Z';
+        BinaryPrimitives.WriteUInt32LittleEndian(exe.AsSpan(0x3C), 0x80u); // PE header at 0x80
+        exe[0x80] = (byte)'P'; exe[0x81] = (byte)'E';
+        BinaryPrimitives.WriteUInt16LittleEndian(exe.AsSpan(0x80 + 6), 1);    // 1 section
+        BinaryPrimitives.WriteUInt16LittleEndian(exe.AsSpan(0x80 + 20), 0xE0); // OptionalHeaderSize = 224
+        BinaryPrimitives.WriteUInt32LittleEndian(exe.AsSpan(0x80 + 24 + 28), imageBase);
+
+        int sec = 0x80 + 24 + 0xE0;
+        BinaryPrimitives.WriteUInt32LittleEndian(exe.AsSpan(sec + 8), 0x1000u);  // VirtualSize
+        BinaryPrimitives.WriteUInt32LittleEndian(exe.AsSpan(sec + 12), rdataRva); // VirtualAddress
+        BinaryPrimitives.WriteUInt32LittleEndian(exe.AsSpan(sec + 16), 0x1000u); // SizeOfRawData
+        BinaryPrimitives.WriteUInt32LittleEndian(exe.AsSpan(sec + 20), rdataRawOffset);
+
+        // Populate 256-byte char map at 0x80C: 0xFF unsupported, 0xFE space, 'A'..'Z' -> 0..25, '0'..'9' -> 26..35
+        Span<byte> map = exe.AsSpan(mapOffsetInExe, 256);
+        map.Fill(FontDecoder.UnsupportedSlot);
+        map[0x20] = FontDecoder.SpaceSlot;
+        for (int c = 'A'; c <= 'Z'; c++) map[c] = (byte)(c - 'A');
+        for (int c = '0'; c <= '9'; c++) map[c] = (byte)(26 + (c - '0'));
+
+        byte[]? extracted = FontDecoder.TryReadMonstersExeCharMap(exe);
+        Assert.NotNull(extracted);
+        Assert.Equal(FontDecoder.SpaceSlot, extracted[0x20]);
+        Assert.Equal(0, extracted['A']);
+        Assert.Equal(FontDecoder.UnsupportedSlot, extracted[0x01]);
+
+        var glyphs = new FontDecoder.Glyph[] { new(0, 0, 4, 4) };
+        byte[] bitmap = Enumerable.Repeat((byte)0x10, 16).ToArray();
+        DecodedImage rendered = FontDecoder.RenderTextWithCharMap("A A"u8, bitmap, glyphs, extracted, spaceWidth: 5);
+        Assert.Equal(4 + 5 + 4, rendered.Width);
+        Assert.Equal(4, rendered.Height);
+    }
 }

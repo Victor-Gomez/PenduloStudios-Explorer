@@ -124,7 +124,11 @@ public static class BatchExporter
                 node.Audio?.Format == AudioFormat.Mp3 ? $"{node.Name}.mp3" : $"{node.Name}.wav",
             EntryKind.Video => Path.GetExtension(node.Name).Equals(".smk", StringComparison.OrdinalIgnoreCase)
                 ? node.Name
-                : $"{Path.GetFileNameWithoutExtension(node.Name)}_{Path.GetExtension(node.Name).TrimStart('.')}.bik",
+                : node.VideoExtension is { } vext
+                    ? (node.NodeType & FsNodeType.InArchive) != 0
+                        ? $"{node.Name}{vext}"
+                        : $"{Path.GetFileNameWithoutExtension(node.Name)}_{Path.GetExtension(node.Name).TrimStart('.')}{vext}"
+                    : $"{Path.GetFileNameWithoutExtension(node.Name)}_{Path.GetExtension(node.Name).TrimStart('.')}.bik",
             EntryKind.Viseme or EntryKind.Dialogue or EntryKind.SceneTable => $"{node.Name}.txt",
             EntryKind.Savegame => $"{node.Name}.png",
             _ when (node.GameVersion == GameVersion.HollywoodMonsters)

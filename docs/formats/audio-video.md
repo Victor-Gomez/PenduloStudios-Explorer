@@ -96,6 +96,11 @@ Stream videoStream = new ConcatenatedStream(
 );
 ```
 
+Additional *Runaway 1* release variants (per ScummVM's `hollywood/runaway/video.cpp`):
+- **CD releases (`DATAVC00.001`):** Cutscenes are **AVI (MSMPEG4v3)** rather than Bink, and headers are restored by subtracting the 1024-byte stub (`entry[i] - entry[1024 + i]`) rather than XOR-chaining.
+- **Museum demo (`RESOURCE.D06`):** Embedded cutscenes use **TrueMotion 2A (TM2A)**.
+- **GOG portrait movies:** Talking-head Bink clips have only an initial keyframe and retain the surrounding still frame; random-access seeking requires decoding from frame 0 or caching reference frames.
+
 ### 2. Smacker Video (`.smk` — *Hollywood Monsters*)
 
 Cinematics and cutscenes in *Hollywood Monsters* (1997) are standard RAD Game Tools Smacker Video files (`.smk`, fourcc signatures `SMK2` or `SMK4`).

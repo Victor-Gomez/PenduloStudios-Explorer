@@ -167,6 +167,12 @@ lower-case slots draw capitals.
 
 The empty box at the end of the full tables is the obvious fallback for an unmapped character.
 
+#### International glyph tables & contour kerning
+
+Per ScummVM's `hollywood/runaway/font.cpp`:
+- **Per-release slot tables:** Museum demo (`117` glyphs) and Spanish (`119` glyphs) mark unsupported characters with `255` (no fallback glyph); English CD/GOG retain the DOS mapping with the missing-character box moved to the end; French and Italian share `181`-glyph circumflex/ligature slots; Czech, Hungarian, and Polish map accented letters from **DOS 852**; the German demo uses **DOS 850** (with `254` denoting a space).
+- **Contour packing (`0x40ee40`):** Adjacent glyphs are packed with up to **5 pixels of horizontal overlap**. Palette index `0x11` (17) contributes only to the left glyph's spacing, and where two drawn glyphs overlap, the renderer keeps the **brighter** shade value.
+
 ##### Which font goes where
 
 The shipped menu is set in the **bold** face — which is the caps-only one, and every label there
@@ -662,8 +668,11 @@ obvious to the reader, a line linked to the wrong recording is not.
 #### Text encoding
 
 Bytes are **CP850/CP437**, not Windows-1252: `0x82` is `é`, `0xa0` `á`, `0xa1` `í`, `0xa2` `ó` and `0xad` the
-opening `¡`. Decoding as CP1252 turns every accent into punctuation. The font's own character map, in
-`RESOURCE.000` entry `0xb0`, maps these bytes to glyph indices.
+opening `¡`. Decoding as CP1252 turns every accent into punctuation. The font's own glyph bitmaps and
+descriptors live in `RESOURCE.000` entries `0xb0` (slot 44) and `0xb1` (slot 45), while the 256-byte
+character-to-glyph map sits in `MONSTERS.EXE` (per ScummVM's `hollywood/monsters/font.cpp`, VAs
+`0x004fe60c` in the first Spanish Windows release, `0x00501540` in the later Spanish Windows release,
+and `0x00503ff8` in the Italian Windows release; `0xfe` denotes space and `0xff` unsupported).
 
 Verified by decoding the shipped Spanish first edition: stage 101 yields *"Bien, ya estamos en la mansión
 Hannover. Veamos qué puedo averiguar."*, stage 201 *"¡Vaya choza!..."*.

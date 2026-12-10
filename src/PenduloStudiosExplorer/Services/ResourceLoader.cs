@@ -153,7 +153,8 @@ public static class ResourceLoader
 
                 case EntryKind.Video:
                 {
-                    string ext = Path.GetExtension(node.Name).Equals(".smk", StringComparison.OrdinalIgnoreCase) ? ".smk" : ".bik";
+                    string ext = node.VideoExtension
+                        ?? (Path.GetExtension(node.Name).Equals(".smk", StringComparison.OrdinalIgnoreCase) ? ".smk" : ".bik");
                     string path = tempFiles.CreateTempFile(ext);
                     using (FileStream dst = File.Create(path))
                     {
@@ -276,6 +277,20 @@ public static class ResourceLoader
                             }
 
                             return new RouteResource(matrix, bg, RouteDecoder.FormatSummary(matrix), node, walkMask, centroids);
+                        }
+                    }
+
+                    if (indexed && node.Kind == EntryKind.GlobalData)
+                    {
+                        byte[]? tableData = AssetDecoder.FindFontTableData(node, vfs);
+                        if (tableData is not null && FontDecoder.IsGlyphTable(tableData, node.Size, FontDecoder.RecordSize))
+                            return ToResourceContent(AssetDecoder.DecodeFont(node, vfs));
+
+                        if (node.Size >= FontDecoder.RecordSize && node.Size <= 10_000 && node.Size % FontDecoder.RecordSize == 0
+                            && node.Parent?.Children.FirstOrDefault(c => c.EntryIndex == node.EntryIndex - 1) is { } prevNode
+                            && FontDecoder.IsGlyphTable(vfs.ReadBytes(node), prevNode.Size, FontDecoder.RecordSize))
+                        {
+                            return ToResourceContent(AssetDecoder.DecodeFont(node, vfs));
                         }
                     }
 

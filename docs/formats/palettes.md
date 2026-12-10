@@ -30,6 +30,7 @@ The block fills slots `0 .. N-1` of the table. Two sizes occur in practice:
 
 | Bytes | Colours | Where | Meaning |
 |---|---|---|---|
+| 96 | 32 | `RESOURCE.000` slot `0x31` (49) | DOS release object palette (used by ScummVM to distinguish DOS vs. Windows builds) |
 | 528 | 176 | Scene archives | The scene's own colours: background art, props, overlays |
 | 240 | 80 | `RESOURCE.000` | The shared character colours |
 | 768 | 256 | A few scene archives, and `RESOURCE.I02` | A complete table needing no tail |

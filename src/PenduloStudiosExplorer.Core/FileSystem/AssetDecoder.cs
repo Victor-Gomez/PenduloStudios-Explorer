@@ -293,7 +293,7 @@ public static class AssetDecoder
         if (archive is null)
             return null;
 
-        FsNode? tableNode = archive.Children.FirstOrDefault(c => c.EntryIndex == bitmapNode.EntryIndex + 1 && c.Kind == EntryKind.Font);
+        FsNode? tableNode = archive.Children.FirstOrDefault(c => c.EntryIndex == bitmapNode.EntryIndex + 1);
         if (tableNode is null)
             return null;
 

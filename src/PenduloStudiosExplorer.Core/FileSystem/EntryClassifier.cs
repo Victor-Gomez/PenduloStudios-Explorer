@@ -91,6 +91,15 @@ public static class EntryClassifier
             return new EntryClassification(EntryKind.Folder, null);
         }
 
+        // Embedded AVI cutscene check (e.g. Museum demo TM2A cutscenes in RESOURCE.D06)
+        if (AviVideo.IsAvi(data))
+        {
+            AviVideoInfo? avi = AviVideo.TryParse(data);
+            return new EntryClassification(EntryKind.Video, avi is { Width: > 0, Height: > 0 } a
+                ? new ImageInfo { Width = a.Width, Height = a.Height, Frames = a.TotalFrames }
+                : null);
+        }
+
         if (SpriteAsset.Parse(data) is { } sprite)
         {
             if (sprite.FrameCount == 1)

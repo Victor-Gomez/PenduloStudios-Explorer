@@ -922,8 +922,15 @@ public partial class MainWindow : Window
             }
 
             case VideoResource video:
-                await ExportExtractedFileAsync(video.TempFilePath, stem + ".bik", "Bink video");
+            {
+                string ext = Path.GetExtension(video.TempFilePath);
+                if (string.IsNullOrEmpty(ext)) ext = ".bik";
+                string desc = ext.Equals(".avi", StringComparison.OrdinalIgnoreCase) ? "AVI video"
+                    : ext.Equals(".smk", StringComparison.OrdinalIgnoreCase) ? "Smacker video"
+                    : "Bink video";
+                await ExportExtractedFileAsync(video.TempFilePath, stem + ext, desc);
                 break;
+            }
 
             case ErrorResource error:
                 await Dialogs.ShowMessageBox(this, error.Message, "Pendulo Studios Explorer", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -3927,7 +3934,15 @@ public partial class MainWindow : Window
         VideoZoomSlider.Value = 100;
         ApplyVideoZoom();
         VideoPanel.IsVisible = true;
-        VideoLabel.Text = $"{_selectedNode?.Name}  -  Bink video, header restored from the keyfile";
+        string videoExt = Path.GetExtension(video.TempFilePath);
+        string videoDesc = videoExt.Equals(".avi", StringComparison.OrdinalIgnoreCase)
+            ? ((_selectedNode?.NodeType & FsNodeType.InArchive) != 0 ? "AVI video (embedded)" : "AVI video, header restored from the keyfile")
+            : videoExt.Equals(".smk", StringComparison.OrdinalIgnoreCase)
+                ? "Smacker video"
+                : _selectedNode?.IsSingleKeyframeVideo == true
+                    ? "Bink video, header restored from the keyfile (single-keyframe portrait)"
+                    : "Bink video, header restored from the keyfile";
+        VideoLabel.Text = $"{_selectedNode?.Name}  -  {videoDesc}";
         VideoPlayPauseButton.IsEnabled = false;
 
         // The VideoView is a NativeControlHost whose child window only exists once the panel has been

@@ -379,4 +379,61 @@ public class VirtualFileSystemTests
         Assert.Contains("Douglasville: Casa de Mamá Dorita", h09.DisplayName);
         Assert.Equal("fondo de escena 204×120 (e00)", e00.DisplayName);
     }
+
+    [Fact]
+    public void OpensUninstalledInstallShieldDiscWithData2Ps()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            byte[] scriptBytes = SyntheticArchives.R1Script(
+                new Dictionary<int, (string[] Labels, (string Text, int VoiceClip)[] Lines)>
+                {
+                    [100] = ([], [("Hola Brian.", 467)]),
+                });
+            File.WriteAllBytes(Path.Combine(tempDir, "data2.ps"), scriptBytes);
+            File.WriteAllBytes(Path.Combine(tempDir, "data1.hdr"), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(tempDir, "data1.cab"), [5, 6, 7, 8]);
+
+            VirtualFileSystem vfs = VirtualFileSystem.Init(tempDir);
+            Assert.Equal(GameVersion.Runaway1, vfs.GameVersion);
+            Assert.True(vfs.Summary.Phrases > 0);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RestoresEmbeddedAviFromSceneArchive()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        string resDir = Path.Combine(tempDir, "Resource");
+        Directory.CreateDirectory(resDir);
+        try
+        {
+            var avi = new byte[512];
+            "RIFF"u8.CopyTo(avi.AsSpan(0));
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(avi.AsSpan(4), 504);
+            "AVI "u8.CopyTo(avi.AsSpan(8));
+
+            File.WriteAllBytes(Path.Combine(resDir, "RESOURCE.D06"), SyntheticArchives.Scene([Raster(204, 120), avi]));
+            VirtualFileSystem vfs = VirtualFileSystem.Init(tempDir);
+
+            FsNode d06 = vfs.Root.Children[0].Children.Single(c => c.Name == "RESOURCE.D06");
+            FsNode videoEntry = d06.Children[1];
+            Assert.Equal(EntryKind.Video, videoEntry.Kind);
+            Assert.Equal(".avi", videoEntry.VideoExtension);
+
+            using var ms = new MemoryStream();
+            Assert.True(vfs.RestoreVideo(videoEntry, ms));
+            Assert.Equal(avi, ms.ToArray());
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }
